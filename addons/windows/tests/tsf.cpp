@@ -762,15 +762,90 @@ int run(int argc, char **argv) {
                                                    profileId, L"tgskk test", 10,
                                                    nullptr, 0, 0)),
             "temporary test profile");
-  require(SUCCEEDED(profiles->EnableLanguageProfile(serviceId, language,
-                                                    profileId, TRUE)),
-          "enable profile");
-  const auto activated =
-      profiles->ActivateLanguageProfile(serviceId, language, profileId);
-  if (FAILED(activated))
-    std::fprintf(stderr, "TSF profile activation HRESULT=%08lx lang=%04x\n",
-                 activated, language);
+  // Hosted runner images fail these calls for a freshly created standard user
+  // while CTF initializes, so retry and then fall back to the profile manager.
+  HRESULT enabled = E_FAIL;
+  HRESULT activated = E_FAIL;
+  int attempts = 0;
+  while (attempts < 10) {
+    ++attempts;
+    pump();
+    enabled =
+        profiles->EnableLanguageProfile(serviceId, language, profileId, TRUE);
+    activated =
+        profiles->ActivateLanguageProfile(serviceId, language, profileId);
+    std::fprintf(stderr,
+                 "TSF profile activation attempt=%d lang=%04x enable=%08lx "
+                 "activate=%08lx\n",
+                 attempts, language, enabled, activated);
+    if (SUCCEEDED(activated))
+      break;
+    Sleep(200);
+  }
+  bool fallback = false;
+  if (FAILED(activated)) {
+    fallback = true;
+    ITfInputProcessorProfileMgr *profileManager = nullptr;
+    if (SUCCEEDED(profiles->QueryInterface(
+            IID_ITfInputProcessorProfileMgr,
+            reinterpret_cast<void **>(&profileManager)))) {
+      activated = profileManager->ActivateProfile(
+          TF_PROFILETYPE_INPUTPROCESSOR, language, serviceId, profileId,
+          nullptr, 0, TF_IPPMF_ENABLE | TF_IPPMF_FORPROCESS);
+      profileManager->Release();
+    } else {
+      activated = E_NOINTERFACE;
+    }
+    std::fprintf(stderr, "TSF profile activation fallback HRESULT=%08lx\n",
+                 activated);
+  }
+  if (FAILED(activated)) {
+    IEnumTfLanguageProfiles *list = nullptr;
+    ULONG listed = 0;
+    bool matched = false;
+    BOOL matchedEnabled = FALSE;
+    if (SUCCEEDED(profiles->EnumLanguageProfiles(language, &list))) {
+      TF_LANGUAGEPROFILE entry{};
+      ULONG fetched = 0;
+      while (list->Next(1, &entry, &fetched) == S_OK && fetched == 1) {
+        ++listed;
+        if (entry.clsid == serviceId && entry.guidProfile == profileId) {
+          matched = true;
+          matchedEnabled = entry.fEnabled;
+        }
+      }
+      list->Release();
+    }
+    std::fprintf(stderr,
+                 "TSF language profiles lang=%04x count=%lu tgskk=%d "
+                 "fEnabled=%d\n",
+                 language, listed, matched ? 1 : 0, matchedEnabled ? 1 : 0);
+    ITfInputProcessorProfileMgr *profileManager = nullptr;
+    TF_INPUTPROCESSORPROFILE active;
+    ZeroMemory(&active, sizeof(active));
+    HRESULT activeResult = E_NOINTERFACE;
+    if (SUCCEEDED(profiles->QueryInterface(
+            IID_ITfInputProcessorProfileMgr,
+            reinterpret_cast<void **>(&profileManager)))) {
+      activeResult =
+          profileManager->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &active);
+      profileManager->Release();
+    }
+    wchar_t clsidText[40] = L"none";
+    wchar_t profileText[40] = L"none";
+    if (SUCCEEDED(activeResult)) {
+      StringFromGUID2(active.clsid, clsidText, 40);
+      StringFromGUID2(active.guidProfile, profileText, 40);
+    }
+    std::fprintf(stderr,
+                 "TSF active profile HRESULT=%08lx langid=%04x clsid=%ls "
+                 "guidProfile=%ls\n",
+                 activeResult, active.langid, clsidText, profileText);
+  }
   require(SUCCEEDED(activated), "profile activation");
+  std::fprintf(stderr,
+               "TSF profile activation succeeded attempts=%d fallback=%d\n",
+               attempts, fallback ? 1 : 0);
   pump();
   require(SUCCEEDED(manager->SetFocus(document)), "focus activated document");
   pump();
