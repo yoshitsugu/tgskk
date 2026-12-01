@@ -70,6 +70,39 @@ public:
       LocalFree(previous);
   }
 };
+// A freshly loaded profile has no input language, and TSF cannot activate a
+// language profile in such a session, so seed en-US for the test user.
+inline void addInputLanguage(const std::wstring &sid) noexcept {
+  const std::wstring path = sid + L"\\Keyboard Layout\\Preload";
+  HKEY key = nullptr;
+  const auto opened =
+      RegCreateKeyExW(HKEY_USERS, path.c_str(), 0, nullptr, 0,
+                      KEY_QUERY_VALUE | KEY_SET_VALUE, nullptr, &key, nullptr);
+  if (opened != ERROR_SUCCESS) {
+    std::fprintf(stderr, "TSF input language preload HRESULT=%08lx\n", opened);
+    return;
+  }
+  DWORD values = 0;
+  const auto counted =
+      RegQueryInfoKeyW(key, nullptr, nullptr, nullptr, nullptr, nullptr,
+                       nullptr, &values, nullptr, nullptr, nullptr, nullptr);
+  if (counted != ERROR_SUCCESS)
+    std::fprintf(stderr, "TSF input language preload HRESULT=%08lx\n", counted);
+  else if (values)
+    std::fputs("TSF input language preload existing\n", stderr);
+  else {
+    const wchar_t layout[] = L"00000409";
+    const auto written =
+        RegSetValueExW(key, L"1", 0, REG_SZ,
+                       reinterpret_cast<const BYTE *>(layout), sizeof(layout));
+    if (written == ERROR_SUCCESS)
+      std::fputs("TSF input language preload ready\n", stderr);
+    else
+      std::fprintf(stderr, "TSF input language preload HRESULT=%08lx\n",
+                   written);
+  }
+  RegCloseKey(key);
+}
 class Account {
   bool owned = false;
   PROFILEINFOW profile{};
@@ -172,6 +205,7 @@ public:
       profile.lpUserName = name.data();
       checked(LoadUserProfileW(token.value, &profile),
               "Load disposable profile");
+      addInputLanguage(sidText);
       checked(CreateEnvironmentBlock(&environment, token.value, FALSE),
               "Standard user environment");
     } catch (...) {
