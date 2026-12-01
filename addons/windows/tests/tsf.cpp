@@ -619,6 +619,38 @@ public:
     return S_OK;
   }
 };
+// A disposable standard user has no installed input language, so TSF cannot
+// list or activate profiles there; install en-US and tgskk through the OS API.
+static void installInputLanguage(const CLSID &service, const GUID &profile) {
+  const HMODULE library = LoadLibraryW(L"input.dll");
+  using InstallLayout = BOOL(WINAPI *)(PCWSTR, DWORD);
+  InstallLayout installLayoutOrTip = nullptr;
+  if (library)
+    installLayoutOrTip = reinterpret_cast<InstallLayout>(
+        GetProcAddress(library, "InstallLayoutOrTip"));
+  if (!installLayoutOrTip) {
+    std::fputs("TSF input language install unavailable\n", stderr);
+    if (library)
+      FreeLibrary(library);
+    return;
+  }
+  const BOOL layout = installLayoutOrTip(L"0409:00000409", 0);
+  std::fprintf(stderr, "TSF input language install langid=0409 error=%lu\n",
+               layout ? 0ul : GetLastError());
+  wchar_t serviceText[40] = L"none";
+  wchar_t profileText[40] = L"none";
+  if (StringFromGUID2(service, serviceText, 40) &&
+      StringFromGUID2(profile, profileText, 40)) {
+    const std::wstring spec =
+        std::wstring(L"0409:") + serviceText + profileText;
+    const BOOL tip = installLayoutOrTip(spec.c_str(), 0);
+    std::fprintf(stderr,
+                 "TSF input language install profile langid=0409 error=%lu\n",
+                 tip ? 0ul : GetLastError());
+  } else
+    std::fputs("TSF input language install unavailable\n", stderr);
+  FreeLibrary(library);
+}
 int run(int argc, char **argv) {
   require(argc == 3 || argc == 4,
           "Usage: test-tsf dll euc-jp-dictionary "
@@ -755,21 +787,75 @@ int run(int argc, char **argv) {
   require(description && std::wstring(description) == L"tgskk",
           "Japanese profile description");
   SysFreeString(description);
-  // Hosted Windows runners lack Japanese language support. Route the same TIP
-  // through a temporary profile in the runner's installed input language.
-  if (language != japanese && !externalRegistration)
-    require(SUCCEEDED(profiles->AddLanguageProfile(serviceId, language,
-                                                   profileId, L"tgskk test", 10,
-                                                   nullptr, 0, 0)),
-            "temporary test profile");
+  installInputLanguage(serviceId, profileId);
+  // TIP language profiles are per user, and external registration mode only
+  // fills the runner user's store, so this standard-user harness adds its own.
+  // Hosted Windows runners lack Japanese input, so it targets the runner's
+  // installed input language instead.
+  const auto added = profiles->AddLanguageProfile(
+      serviceId, language, profileId, L"tgskk test", 10, nullptr, 0, 0);
+  std::fprintf(stderr, "TSF language profile add HRESULT=%08lx lang=%04x\n",
+               added, language);
   require(SUCCEEDED(profiles->EnableLanguageProfile(serviceId, language,
                                                     profileId, TRUE)),
           "enable profile");
   const auto activated =
       profiles->ActivateLanguageProfile(serviceId, language, profileId);
-  if (FAILED(activated))
+  if (FAILED(activated)) {
     std::fprintf(stderr, "TSF profile activation HRESULT=%08lx lang=%04x\n",
                  activated, language);
+    IEnumTfLanguageProfiles *list = nullptr;
+    ULONG listed = 0;
+    bool matched = false;
+    BOOL matchedActive = FALSE;
+    if (SUCCEEDED(profiles->EnumLanguageProfiles(language, &list))) {
+      TF_LANGUAGEPROFILE entry{};
+      ULONG fetched = 0;
+      while (list->Next(1, &entry, &fetched) == S_OK && fetched == 1) {
+        ++listed;
+        if (entry.clsid == serviceId && entry.guidProfile == profileId) {
+          matched = true;
+          matchedActive = entry.fActive;
+        }
+      }
+      list->Release();
+    }
+    std::fprintf(stderr,
+                 "TSF language profiles lang=%04x count=%lu tgskk=%d "
+                 "fActive=%d\n",
+                 language, listed, matched ? 1 : 0, matchedActive ? 1 : 0);
+    IEnumTfLanguageProfiles *japaneseList = nullptr;
+    ULONG japaneseCount = 0;
+    if (SUCCEEDED(profiles->EnumLanguageProfiles(japanese, &japaneseList))) {
+      TF_LANGUAGEPROFILE entry{};
+      ULONG fetched = 0;
+      while (japaneseList->Next(1, &entry, &fetched) == S_OK && fetched == 1)
+        ++japaneseCount;
+      japaneseList->Release();
+    }
+    std::fprintf(stderr, "TSF japanese profiles count=%lu\n", japaneseCount);
+    ITfInputProcessorProfileMgr *profileManager = nullptr;
+    TF_INPUTPROCESSORPROFILE active;
+    ZeroMemory(&active, sizeof(active));
+    HRESULT activeResult = E_NOINTERFACE;
+    if (SUCCEEDED(profiles->QueryInterface(
+            IID_ITfInputProcessorProfileMgr,
+            reinterpret_cast<void **>(&profileManager)))) {
+      activeResult =
+          profileManager->GetActiveProfile(GUID_TFCAT_TIP_KEYBOARD, &active);
+      profileManager->Release();
+    }
+    wchar_t clsidText[40] = L"none";
+    wchar_t profileText[40] = L"none";
+    if (SUCCEEDED(activeResult)) {
+      StringFromGUID2(active.clsid, clsidText, 40);
+      StringFromGUID2(active.guidProfile, profileText, 40);
+    }
+    std::fprintf(stderr,
+                 "TSF active profile HRESULT=%08lx langid=%04x clsid=%ls "
+                 "guidProfile=%ls\n",
+                 activeResult, active.langid, clsidText, profileText);
+  }
   require(SUCCEEDED(activated), "profile activation");
   pump();
   require(SUCCEEDED(manager->SetFocus(document)), "focus activated document");
@@ -1267,11 +1353,23 @@ int prepareFixture(HMODULE dll, bool remove) {
     LANGID language = 0;
     require(SUCCEEDED(profiles->GetCurrentLanguage(&language)),
             "fixture language");
-    if (language != MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT))
-      require(SUCCEEDED(profiles->AddLanguageProfile(serviceId, language,
-                                                     profileId, L"tgskk test",
-                                                     10, nullptr, 0, 0)),
-              "fixture temporary profile");
+    const LANGID japanese = MAKELANGID(LANG_JAPANESE, SUBLANG_DEFAULT);
+    const LANGID english = MAKELANGID(LANG_ENGLISH, SUBLANG_ENGLISH_US);
+    // The standard user on hosted runners works in en-US even when this
+    // elevated session reports another language, so register en-US as well.
+    LANGID targets[2];
+    int count = 0;
+    if (language != japanese)
+      targets[count++] = language;
+    if (language != english)
+      targets[count++] = english;
+    for (int index = 0; index < count; ++index) {
+      const auto added =
+          profiles->AddLanguageProfile(serviceId, targets[index], profileId,
+                                       L"tgskk test", 10, nullptr, 0, 0);
+      std::fprintf(stderr, "TSF fixture profile lang=%04x HRESULT=%08lx\n",
+                   targets[index], added);
+    }
     profiles->Release();
   }
   CoUninitialize();
