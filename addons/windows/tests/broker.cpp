@@ -909,10 +909,10 @@ void performance(const std::wstring &program, const std::wstring &dictionary) {
   tgskk_string_free(error);
   printLatency(samples, "in-process C ABI kana baseline");
 }
-void tsfCase(const std::wstring &program, const std::wstring &dictionary,
-             const std::wstring &harness, const std::wstring &dll,
-             const std::wstring &eucDictionary, const std::wstring &worker = {},
-             const std::wstring &model = {}) {
+int tsfCase(const std::wstring &program, const std::wstring &dictionary,
+            const std::wstring &harness, const std::wstring &dll,
+            const std::wstring &eucDictionary, const std::wstring &worker = {},
+            const std::wstring &model = {}) {
   Directory directory;
   Broker broker(directory.path, program, dictionary,
                 worker.empty() ? ""
@@ -939,6 +939,11 @@ void tsfCase(const std::wstring &program, const std::wstring &dictionary,
   require(GetExitCodeProcess(process.value, &result), "TSF exit status");
   const auto log = read(logPath);
   std::printf("%s\n", log.c_str());
+  if (result == 3) {
+    std::puts("native medium-integrity TSF skipped: the runner cannot activate "
+              "the profile");
+    return 3;
+  }
   require(result == 0, "TSF broker harness failed: " + std::to_string(result));
   if (!worker.empty())
     require(log.find("tgskk: edit request failed") == std::string::npos,
@@ -948,6 +953,7 @@ void tsfCase(const std::wstring &program, const std::wstring &dictionary,
   flush(*observer);
   std::puts("native medium-integrity TSF used authenticated broker and "
             "released COM objects");
+  return 0;
 }
 void aiCases(const std::wstring &program, const std::wstring &dictionary,
              const std::wstring &worker, const std::wstring &model) {
@@ -1032,13 +1038,13 @@ int wmain(int argc, wchar_t **argv) {
                dictionary = canonicalPath(argv[2]);
     if (argc == 9) {
       require(std::wstring(argv[3]) == L"--tsf-ai", "unknown broker test mode");
-      tsfCase(program, dictionary, canonicalPath(argv[4]),
-              canonicalPath(argv[5]), canonicalPath(argv[6]),
-              canonicalPath(argv[7]), canonicalPath(argv[8]));
+      return tsfCase(program, dictionary, canonicalPath(argv[4]),
+                     canonicalPath(argv[5]), canonicalPath(argv[6]),
+                     canonicalPath(argv[7]), canonicalPath(argv[8]));
     } else if (argc == 7) {
       require(std::wstring(argv[3]) == L"--tsf", "unknown broker test mode");
-      tsfCase(program, dictionary, canonicalPath(argv[4]),
-              canonicalPath(argv[5]), canonicalPath(argv[6]));
+      return tsfCase(program, dictionary, canonicalPath(argv[4]),
+                     canonicalPath(argv[5]), canonicalPath(argv[6]));
     } else if (argc == 5)
       aiCases(program, dictionary, canonicalPath(argv[3]),
               canonicalPath(argv[4]));
