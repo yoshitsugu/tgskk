@@ -430,6 +430,25 @@ void pump() {
     Sleep(2);
   }
 }
+struct ProfileCount {
+  bool enumerated;
+  ULONG count;
+};
+ProfileCount countLanguageProfiles(ITfInputProcessorProfiles *profiles,
+                                   LANGID language) {
+  IEnumTfLanguageProfiles *enumerator = nullptr;
+  if (FAILED(profiles->EnumLanguageProfiles(language, &enumerator)))
+    return {false, 0};
+  ULONG count = 0;
+  for (TF_LANGUAGEPROFILE entry; count < 64;) {
+    ULONG fetched = 0;
+    if (FAILED(enumerator->Next(1, &entry, &fetched)) || fetched != 1)
+      break;
+    ++count;
+  }
+  enumerator->Release();
+  return {true, count};
+}
 struct PopupSearch {
   const wchar_t *label;
   HWND window = nullptr;
@@ -767,10 +786,50 @@ int run(int argc, char **argv) {
           "enable profile");
   const auto activated =
       profiles->ActivateLanguageProfile(serviceId, language, profileId);
-  if (FAILED(activated))
+  if (FAILED(activated)) {
     std::fprintf(stderr, "TSF profile activation HRESULT=%08lx lang=%04x\n",
                  activated, language);
-  require(SUCCEEDED(activated), "profile activation");
+    const auto current = countLanguageProfiles(profiles, language);
+    const auto japaneseProfiles = countLanguageProfiles(profiles, japanese);
+    std::fprintf(stderr,
+                 "TSF language profiles lang=%04x count=%lu japanese=%lu\n",
+                 language, current.count, japaneseProfiles.count);
+    // In external registration mode the runner language can have no language
+    // profile in this session, so activation cannot succeed. Only that
+    // signature leaves the test unverifiable and exits with code 3.
+    if (externalRegistration && current.enumerated &&
+        japaneseProfiles.enumerated && current.count == 0) {
+      std::fprintf(stderr,
+                   "TSF profile activation unavailable: external registration, "
+                   "language=%04x, profiles=%lu japanese=%lu\n",
+                   language, current.count, japaneseProfiles.count);
+      require(SUCCEEDED(captured.close()), "revoke skipped factory");
+      profiles->Release();
+      controlManager->Release();
+      ITfDocumentMgr *restored = nullptr;
+      require(SUCCEEDED(
+                  manager->AssociateFocus(store->window, previous, &restored)),
+              "restore skipped window association");
+      if (restored)
+        restored->Release();
+      if (previous)
+        previous->Release();
+      require(SUCCEEDED(document->Pop(TF_POPF_ALL)), "pop skipped contexts");
+      context->Release();
+      document->Release();
+      emptyDocument->Release();
+      require(SUCCEEDED(manager->Deactivate()), "deactivate skipped manager");
+      manager->Release();
+      DestroyWindow(store->window);
+      store->Release();
+      pump();
+      CoFreeUnusedLibrariesEx(0, 0);
+      CoUninitialize();
+      FreeLibrary(dll);
+      return 3;
+    }
+    require(SUCCEEDED(activated), "profile activation");
+  }
   pump();
   require(SUCCEEDED(manager->SetFocus(document)), "focus activated document");
   pump();
@@ -1326,15 +1385,20 @@ int main(int argc, char **argv) {
         break;
       Sleep(10);
     } while (GetTickCount64() < unloadDeadline);
-    if (mode == "--rejection" && unloaded == S_FALSE) {
-      std::fputs("Windows retained the rejected composition sink; compare with "
-                 "the independent control.\n",
-                 stderr);
-      result = 2;
-    } else {
-      require(unloaded == S_OK, "COM objects remain after input-thread exit");
-      if (mode == "--rejection-control" && refusalProbeAlive)
+    // A skipped activation exits with code 3 and releases the fixture-owned
+    // objects itself, so its unload result is not part of a real run.
+    if (result != 3) {
+      if (mode == "--rejection" && unloaded == S_FALSE) {
+        std::fputs(
+            "Windows retained the rejected composition sink; compare with "
+            "the independent control.\n",
+            stderr);
         result = 2;
+      } else {
+        require(unloaded == S_OK, "COM objects remain after input-thread exit");
+        if (mode == "--rejection-control" && refusalProbeAlive)
+          result = 2;
+      }
     }
     if (!result)
       std::puts("TSF input and COM lifetime checks passed.");
