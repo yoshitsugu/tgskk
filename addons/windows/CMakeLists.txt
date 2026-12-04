@@ -32,7 +32,7 @@ target_link_libraries(test-windows-core PRIVATE tgskk-core ${TGSKK_WINDOWS_LIBRA
 enable_testing()
 add_executable(test-windows-broker-queue tests/broker_queue.cpp)
 target_include_directories(test-windows-broker-queue PRIVATE "${TGSKK_ROOT}/crates/tgskk-ffi/include")
-target_link_libraries(test-windows-broker-queue PRIVATE tgskk-broker-platform)
+target_link_libraries(test-windows-broker-queue PRIVATE tgskk-broker-platform tgskk-core ${TGSKK_WINDOWS_LIBRARIES})
 add_test(NAME windows-broker-queue COMMAND test-windows-broker-queue)
 add_executable(test-windows-ime-controls tests/ime_controls.cpp)
 target_link_libraries(test-windows-ime-controls PRIVATE user32 gdi32 uuid advapi32)
@@ -41,7 +41,6 @@ add_executable(test-windows-input-scope tests/input_scope.cpp inputscope_guids.c
 target_compile_definitions(test-windows-input-scope PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(test-windows-input-scope PRIVATE ole32 oleaut32 uuid)
 add_test(NAME windows-input-scope COMMAND test-windows-input-scope)
-add_subdirectory("${CMAKE_CURRENT_SOURCE_DIR}/../common" common)
 add_test(NAME windows-core COMMAND test-windows-core "${TGSKK_ROOT}/examples/SKK-JISYO.demo.utf8")
 
 add_executable(test-windows-tsf tests/tsf.cpp inputscope_guids.cpp)

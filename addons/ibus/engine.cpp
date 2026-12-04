@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "engine.h"
 #include "paths.h"
+#include "../common/candidates.h"
 #include "../common/mode_colors.h"
 #include <algorithm>
 #include <cstring>

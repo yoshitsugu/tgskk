@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "tgskk.h"
 #include <cstdint>
 #include <string_view>
+
+// Mode colors are decided by tgskk-frontend; the label is compared as bytes.
 
 namespace tgskk {
 struct ModeColors {
@@ -9,14 +12,7 @@ struct ModeColors {
 };
 
 inline ModeColors modeColors(std::string_view label) {
-  if (label == "ア")
-    return {0x333C29, 0xF3F0E4, 0xB8A779};
-  if (label == "ｱ")
-    return {0x465E73, 0xF3F0E4, 0xB8A779};
-  if (label == "A")
-    return {0xB8A779, 0x292D23, 0x4F5838};
-  if (label == "Ａ")
-    return {0x5F3315, 0xF3F0E4, 0x333C29};
-  return {0x4F5838, 0xF3F0E4, 0xB8A779};
+  const auto colors = tgskk_mode_colors(label.data(), label.size());
+  return {colors.background, colors.foreground, colors.border};
 }
 } // namespace tgskk

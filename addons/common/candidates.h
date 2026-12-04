@@ -1,13 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include <algorithm>
+#include "tgskk.h"
 #include <cstddef>
 
-namespace tgskk {
-inline constexpr std::size_t candidatePageSize = 7;
-inline constexpr std::size_t defaultInlineCandidates = 4;
+// Candidate paging is decided by tgskk-frontend and reached through
+// tgskk-ffi; this header only names the results for the adapters.
 
-enum class CandidateMoveKind { Stay, Choose, Register, ReturnToReading };
+namespace tgskk {
+inline constexpr std::size_t candidatePageSize = TGSKK_CANDIDATE_PAGE_SIZE;
+inline constexpr std::size_t defaultInlineCandidates =
+    TGSKK_DEFAULT_INLINE_CANDIDATES;
+
+enum class CandidateMoveKind {
+  Stay = TGSKK_CANDIDATE_STAY,
+  Choose = TGSKK_CANDIDATE_CHOOSE,
+  Register = TGSKK_CANDIDATE_REGISTER,
+  ReturnToReading = TGSKK_CANDIDATE_RETURN_TO_READING
+};
+
 struct CandidateMove {
   CandidateMoveKind kind;
   std::size_t index;
@@ -16,9 +26,7 @@ struct CandidateMove {
 inline std::size_t
 candidatePageStart(std::size_t selected, std::size_t inlineCount,
                    std::size_t pageSize = candidatePageSize) {
-  if (selected < inlineCount || !pageSize)
-    return 0;
-  return inlineCount + (selected - inlineCount) / pageSize * pageSize;
+  return tgskk_candidate_page_start(selected, inlineCount, pageSize);
 }
 
 inline CandidateMove
@@ -26,33 +34,14 @@ candidatePageMove(std::size_t count, std::size_t selected,
                   std::size_t inlineCount, bool forward,
                   bool registerAtEnd = false,
                   std::size_t pageSize = candidatePageSize) {
-  if (!count || selected >= count || !pageSize)
-    return {CandidateMoveKind::Stay, selected};
-  if (selected < inlineCount) {
-    return forward ? CandidateMove{CandidateMoveKind::Choose,
-                                   std::min(inlineCount, count - 1)}
-                   : CandidateMove{CandidateMoveKind::Stay, selected};
-  }
-  const auto start = candidatePageStart(selected, inlineCount, pageSize);
-  if (forward) {
-    if (count - start <= pageSize)
-      return registerAtEnd
-                 ? CandidateMove{CandidateMoveKind::Register, count - 1}
-                 : CandidateMove{CandidateMoveKind::Stay, selected};
-    return {CandidateMoveKind::Choose, start + pageSize};
-  }
-  if (start > inlineCount)
-    return {CandidateMoveKind::Choose, start - pageSize};
-  if (inlineCount)
-    return {CandidateMoveKind::Choose, inlineCount - 1};
-  return {CandidateMoveKind::ReturnToReading, 0};
+  const auto move =
+      tgskk_candidate_page_move(count, selected, inlineCount, forward ? 1 : 0,
+                                registerAtEnd ? 1 : 0, pageSize);
+  return {static_cast<CandidateMoveKind>(move.kind), move.index};
 }
 
 inline std::size_t candidateStep(std::size_t count, std::size_t selected,
                                  bool forward) {
-  if (!count || selected >= count)
-    return 0;
-  return forward ? std::min(selected + 1, count - 1)
-                 : (selected ? selected - 1 : 0);
+  return tgskk_candidate_step(count, selected, forward ? 1 : 0);
 }
 } // namespace tgskk

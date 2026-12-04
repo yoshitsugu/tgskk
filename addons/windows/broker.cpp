@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "broker_queue.h"
+#include "../common/candidates.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
