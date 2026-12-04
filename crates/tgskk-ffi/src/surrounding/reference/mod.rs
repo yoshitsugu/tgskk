@@ -406,7 +406,8 @@ impl CppIbus {
     }
 
     /// `set_capabilities` (engine.cpp L443–L450). Only the branch taken when
-    /// `IBUS_CAP_SURROUNDING_TEXT` is absent touches the mirror.
+    /// `IBUS_CAP_SURROUNDING_TEXT` is absent touches the mirror. The
+    /// capability itself is also recorded for clients that report it later.
     pub fn capabilities(&mut self, surrounding: bool) {
         self.has_surrounding_capability = surrounding;
         if !surrounding {

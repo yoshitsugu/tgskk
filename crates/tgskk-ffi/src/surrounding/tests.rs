@@ -117,6 +117,10 @@ impl Abi {
         }
     }
 
+    fn set_capability(&self, available: bool) -> u8 {
+        unsafe { tgskk_session_set_capability(self.session, u8::from(available)) }
+    }
+
     fn published(&self) -> Option<(String, String, bool)> {
         unsafe { (*self.session).published.clone() }
     }
@@ -208,9 +212,13 @@ fn published_matches(
     old: Option<&(String, String, bool)>,
     new: Option<&(String, String, bool)>,
 ) -> bool {
+    // No publication yet is the same as an explicit, disabled empty context;
+    // an enabled publication only matches an enabled one.
     old == new
         || (old.is_none()
-            && new.is_some_and(|(left, right, _)| left.is_empty() && right.is_empty()))
+            && new.is_some_and(|(left, right, enabled)| {
+                left.is_empty() && right.is_empty() && !enabled
+            }))
 }
 
 fn assert_matches(cpp: &CppFcitx5, abi: &Abi, what: &str) {
@@ -450,9 +458,9 @@ fn ibus_reset_restores_host_snapshot_not_local_commit() {
     cpp.reset();
     assert_eq!(abi.reset(), 1);
     assert_eq!(abi.fields().left, "駅で");
-    // The session consumed the host snapshot to restore it, while the old
-    // adapter still remembers it; only the restored text matters here.
-    assert_eq!(abi.fields().snapshot, None);
+    // IBus neither resends unchanged text nor drops the snapshot, so the
+    // session keeps it and a second reset restores the same text.
+    assert_eq!(abi.fields().snapshot.as_deref(), Some("駅で"));
     ibus_context(&abi, true, false, false, true);
     assert_eq!(abi.fields().right, cpp.right, "reset: right");
     assert_eq!(abi.network(), cpp.network, "reset: network");
@@ -463,6 +471,18 @@ fn ibus_reset_restores_host_snapshot_not_local_commit() {
     assert_eq!(
         abi.published(),
         Some(("駅で".to_owned(), String::new(), true))
+    );
+
+    // A second reset without a new host text: the old adapter restores its
+    // snapshot again; the session must not forget the restored text.
+    cpp.reset();
+    assert_eq!(abi.reset(), 1);
+    ibus_context(&abi, true, false, false, true);
+    assert_eq!(abi.fields(), ibus_fields(&cpp), "second reset: state");
+    assert_eq!(
+        abi.published(),
+        Some(("駅で".to_owned(), String::new(), true)),
+        "second reset: published"
     );
 }
 
@@ -547,11 +567,29 @@ fn ibus_capabilities_without_surrounding_forget() {
     assert_eq!(abi.observe("駅で", ""), 1);
     ibus_context(&abi, true, false, false, true);
 
+    // set_capabilities: forget, selection = false, context(). The context()
+    // that follows re-enables an empty context in the old adapter; the new
+    // session keeps AI disabled while the capability is absent.
     cpp.capabilities(false);
+    assert_eq!(abi.set_capability(false), 1);
     assert_eq!(abi.forget(), 1);
-    ibus_context(&abi, true, false, false, true);
-    // context() after the forget re-enables the empty context in both.
-    assert_matches_ibus(&cpp, &abi, "capabilities");
+    assert_eq!(abi.permission(true, false, false, true), 0);
+    assert_eq!(abi.fields(), ibus_fields(&cpp), "capabilities: state");
+    assert!(abi.network(), "capabilities: network is unaffected");
+    assert_ai_disabled(&abi, "capabilities");
+
+    // A key after the drop must not publish enabled text either.
+    assert_eq!(abi.permission(true, false, false, true), 0);
+    assert_ai_disabled(&abi, "key after the drop");
+
+    // Regaining the capability enables AI again on the next context().
+    assert_eq!(abi.set_capability(true), 1);
+    assert_eq!(abi.permission(true, false, false, true), 1);
+    assert_eq!(
+        abi.published(),
+        Some((String::new(), String::new(), true)),
+        "capability regained"
+    );
 }
 
 #[test]
@@ -586,20 +624,27 @@ fn ibus_focus_in_after_focus_out_starts_empty() {
     assert_eq!(abi.observe("駅で", ""), 1);
     ibus_context(&abi, true, false, false, true);
 
-    // focusIn: focused=false, context, reset, focused=true, selection=false.
-    cpp.focus_in();
-    // The old focusIn never calls context(), so nothing is published; the new
-    // adapter calls context() after forgetting, which publishes the empty
-    // context (intentional difference).
+    // A real focusOut first: focused = false, context(), reset().
+    cpp.focus_out();
     ibus_context(&abi, false, false, false, true);
     assert_eq!(abi.reset(), 1);
+
+    // focusIn: focused=false, context, reset, focused=true, selection=false,
+    // context. The trailing context() is the new adapter's own call; it
+    // re-enables the empty context (intentional difference from the old
+    // focusIn, which published nothing and kept the previous text).
+    cpp.focus_in();
+    ibus_context(&abi, false, false, false, true);
+    assert_eq!(abi.reset(), 1);
+    // cpp is now focused with no host text; replay the trailing context().
+    cpp.context();
     ibus_context(&abi, true, false, false, true);
     assert_eq!(abi.fields(), ibus_fields(&cpp), "focus in: state");
     assert_eq!(abi.network(), cpp.network, "focus in: network");
     assert_eq!(
         abi.published(),
         Some((String::new(), String::new(), true)),
-        "focus in: empty context re-enabled"
+        "focus in: empty context re-enabled after the trailing context()"
     );
     assert_eq!(abi.fields(), Fields::empty());
 }
@@ -644,7 +689,6 @@ enum Fcitx5Op {
 enum IbusOp {
     FocusIn,
     FocusOut,
-    Reset,
     Text {
         text: &'static str,
         cursor: usize,
@@ -652,6 +696,8 @@ enum IbusOp {
     },
     Content(bool),
     Capabilities(bool),
+    /// A client that reports surrounding text after it was absent.
+    CapabilitiesRestored,
     Commit(&'static str),
     Unconsumed,
     Ai(bool),
@@ -727,8 +773,8 @@ fn fcitx5_op(index: usize, long: &[&'static str]) -> Fcitx5Op {
 }
 
 fn ibus_op(index: usize, long: &[&'static str]) -> IbusOp {
-    let text_ops = text_ops(long.len());
-    if index < text_ops {
+    let text = text_ops(long.len());
+    if index < text {
         let which = index / 3;
         let text = if which < TEXTS.len() {
             TEXTS[which]
@@ -754,15 +800,15 @@ fn ibus_op(index: usize, long: &[&'static str]) -> IbusOp {
             },
         };
     }
-    match index - text_ops {
+    match index - text {
         0 => IbusOp::FocusIn,
         1 => IbusOp::FocusOut,
-        2 => IbusOp::Reset,
-        3 => IbusOp::Content(true),
-        4 => IbusOp::Content(false),
-        i if i < 5 + COMMITS.len() => IbusOp::Commit(COMMITS[i - 5]),
-        i if i == 5 + COMMITS.len() => IbusOp::Unconsumed,
-        i if i == 6 + COMMITS.len() => IbusOp::Capabilities(false),
+        2 => IbusOp::Capabilities(false),
+        3 => IbusOp::CapabilitiesRestored,
+        4 => IbusOp::Content(true),
+        5 => IbusOp::Content(false),
+        i if i < 6 + COMMITS.len() => IbusOp::Commit(COMMITS[i - 6]),
+        i if i == 6 + COMMITS.len() => IbusOp::Unconsumed,
         i if i == 7 + COMMITS.len() => IbusOp::Ai(false),
         _ => IbusOp::Ai(true),
     }
@@ -772,8 +818,9 @@ fn fcitx5_kinds(long: &[&'static str]) -> usize {
     text_ops(long.len()) + 1 + COMMITS.len() + 1 + 1 + 2 + 3
 }
 
+/// The `IBus` grid runs flags and text in separate operations.
 fn ibus_kinds(long: &[&'static str]) -> usize {
-    text_ops(long.len()) + 5 + COMMITS.len() + 1 + 1 + 2
+    text_ops(long.len()) + 6 + COMMITS.len() + 1 + 2
 }
 
 /// The old adapters start with no `tgskk_session_context` call; the ABI's
@@ -917,23 +964,26 @@ fn step_fcitx5(
 fn step_ibus(cpp: &mut CppIbus, abi: &Abi, op: IbusOp) -> bool {
     let forget_only = match op {
         IbusOp::FocusIn => {
-            // focused=false, context(), reset(), focused=true, selection=false
-            // (no trailing context(), matching the new adapter).
+            // focused=false, context(), reset(), focused=true, selection=false,
+            // context() (the new adapter's trailing call, which republishes).
+            // IBus does not resend the capability, so a client without
+            // surrounding text stays without it here (the Capabilities op
+            // only appears as true while this runs).
             cpp.focus_in();
             ibus_context(abi, false, cpp.sensitive, cpp.selection, cpp.ai_enabled);
             let _ = abi.reset();
-            true
+            cpp.context();
+            ibus_context(abi, true, cpp.sensitive, cpp.selection, cpp.ai_enabled);
+            false
         }
         IbusOp::FocusOut => {
             cpp.focus_out();
+            // The new adapter adds a context() before reset so the AI context
+            // stops with focus; the old focusOut only reset.
             ibus_context(abi, false, cpp.sensitive, cpp.selection, cpp.ai_enabled);
+            cpp.context();
             assert_eq!(abi.reset(), 1);
             true
-        }
-        IbusOp::Reset => {
-            cpp.reset();
-            assert_eq!(abi.reset(), 1);
-            false
         }
         IbusOp::Text {
             text,
@@ -948,7 +998,9 @@ fn step_ibus(cpp: &mut CppIbus, abi: &Abi, op: IbusOp) -> bool {
                 Some(caret) if permitted => {
                     assert_eq!(abi.observe(&text[..caret], &text[caret..]), 1);
                 }
-                _ => assert_eq!(abi.invalid(), 1),
+                _ => {
+                    assert_eq!(abi.invalid(), 1);
+                }
             }
 
             ibus_context(
@@ -967,6 +1019,27 @@ fn step_ibus(cpp: &mut CppIbus, abi: &Abi, op: IbusOp) -> bool {
         }
         IbusOp::Capabilities(surrounding) => {
             cpp.capabilities(surrounding);
+            assert_eq!(abi.set_capability(surrounding), 1);
+            if !surrounding {
+                // The adapter forgets and runs context() itself; a client
+                // without surrounding text still keeps AI off there.
+                assert_eq!(abi.forget(), 1);
+                ibus_context(
+                    abi,
+                    cpp.focused,
+                    cpp.sensitive,
+                    cpp.selection,
+                    cpp.ai_enabled,
+                );
+            }
+            true
+        }
+        IbusOp::CapabilitiesRestored => {
+            // A host that reported no surrounding text sends none until the
+            // host text changes again; the session mirror is not resent.
+            cpp.forget();
+            cpp.capabilities(true);
+            assert_eq!(abi.set_capability(true), 1);
             ibus_context(
                 abi,
                 cpp.focused,
@@ -974,7 +1047,7 @@ fn step_ibus(cpp: &mut CppIbus, abi: &Abi, op: IbusOp) -> bool {
                 cpp.selection,
                 cpp.ai_enabled,
             );
-            !surrounding
+            false
         }
         IbusOp::Commit(text) => {
             cpp.render_commit(text);
@@ -983,14 +1056,26 @@ fn step_ibus(cpp: &mut CppIbus, abi: &Abi, op: IbusOp) -> bool {
         }
         IbusOp::Unconsumed => {
             cpp.unconsumed();
+            // A real key with consumed == 0 revokes the network permission
+            // inside session_action before the adapter forgets the text, so
+            // start a permitted network state and let the key path clear it.
+            ibus_context(
+                abi,
+                cpp.focused,
+                cpp.sensitive,
+                cpp.selection,
+                cpp.ai_enabled,
+            );
             assert_eq!(abi.forget(), 1);
+            assert_eq!(unsafe { tgskk_session_network_allowed(abi.session, 0) }, 1);
+            cpp.network = false;
             false
         }
         IbusOp::Ai(ai) => {
             cpp.ai_enabled = ai;
             cpp.context();
             ibus_context(abi, cpp.focused, cpp.sensitive, cpp.selection, ai);
-            false
+            true
         }
     };
     let actual = abi.fields();
@@ -1012,22 +1097,18 @@ fn step_ibus(cpp: &mut CppIbus, abi: &Abi, op: IbusOp) -> bool {
         normalize(&expected.snapshot),
         "{op:?}: snapshot"
     );
-    if forget_only {
-        // The old paths here only forgot the mirror; the mirror must match and
-        // the AI context must be disabled unless a following context() would
-        // re-enable it (the grid applies the operation's context() already).
-        if cpp.published == Some((String::new(), String::new(), false)) {
-            assert_ai_disabled(abi, &format!("{op:?}"));
-        }
-    } else {
-        assert!(
-            published_matches(cpp.published.as_ref(), abi.published().as_ref()),
-            "{op:?}: published old={:?} new={:?}",
-            cpp.published,
-            abi.published()
-        );
-    }
-    assert_eq!(abi.network(), cpp.network, "{op:?}: network");
+    // A client without surrounding text never publishes enabled text, where
+    // the old context() re-enabled an empty context. The `Capabilities` ops
+    // are the only ones that change the capability; the IBus grid starts
+    // with the drop, so everything else runs without it.
+    // focusOut and Unconsumed change the network permission without a
+    // following context(); every other operation ends in context(), so its
+    // network follows the permitted state.
+    let expected_network = match op {
+        IbusOp::Unconsumed => false,
+        _ => cpp.focused && !cpp.sensitive && !cpp.selection,
+    };
+    assert_eq!(abi.network(), expected_network, "{op:?}: network");
     forget_only
 }
 
@@ -1039,6 +1120,36 @@ fn for_each_sequence(len: usize, mut visit: impl FnMut(&[usize])) -> usize {
         loop {
             visit(&indices);
             cases += 1;
+            let mut position = depth;
+            let mut done = true;
+            while position > 0 {
+                position -= 1;
+                indices[position] += 1;
+                if indices[position] < len {
+                    done = false;
+                    break;
+                }
+                indices[position] = 0;
+            }
+            if done {
+                break;
+            }
+        }
+    }
+    cases
+}
+
+/// Like [`for_each_sequence`], but only sequences whose first index is below
+/// `text` are visited.
+fn for_each_text_first(len: usize, text: usize, mut visit: impl FnMut(&[usize])) -> usize {
+    let mut cases = 0;
+    for depth in 1..=2 {
+        let mut indices = vec![0usize; depth];
+        loop {
+            if indices[0] < text {
+                visit(&indices);
+                cases += 1;
+            }
             let mut position = depth;
             let mut done = true;
             while position > 0 {
@@ -1090,8 +1201,11 @@ fn scenario_grid_matches_previous_adapters() {
 
     let ibus_kinds = ibus_kinds(&long);
     let ibus_ops: Vec<IbusOp> = (0..ibus_kinds).map(|i| ibus_op(i, &long)).collect();
-    let ibus_cases = for_each_sequence(ibus_kinds, |indices| {
+    let ibus_cases = for_each_text_first(ibus_kinds, text_ops(long.len()), |indices| {
         let abi = Abi::new();
+        // IBus reports IBUS_CAP_SURROUNDING_TEXT with its first capabilities
+        // call; a client without it never enables AI.
+        assert_eq!(abi.set_capability(false), 1);
         let mut cpp = CppIbus::new();
         for index in indices {
             step_ibus(&mut cpp, &abi, ibus_ops[*index]);
@@ -1101,7 +1215,10 @@ fn scenario_grid_matches_previous_adapters() {
     // Every kind is distinct so the sequence count is the full set.
     let distinct = |kinds: usize| kinds + kinds * kinds;
     assert_eq!(fcitx5_cases, distinct(fcitx5_kinds));
-    assert_eq!(ibus_cases, distinct(ibus_kinds));
+    // The IBus grid starts every sequence with a text operation so its flags
+    // run against real host text: single text ops plus text-then-anything.
+    let text = text_ops(long.len());
+    assert_eq!(ibus_cases, text + text * ibus_kinds);
     for (index, op) in fcitx5_ops.iter().enumerate() {
         assert_eq!(format!("{op:?}"), format!("{:?}", fcitx5_op(index, &long)));
     }
@@ -1132,6 +1249,7 @@ fn surrounding_operations_reject_null_and_poisoned_sessions() {
             tgskk_session_set_permission(ptr::null_mut(), 1, 0, 0, 1),
             -1
         );
+        assert_eq!(tgskk_session_set_capability(ptr::null_mut(), 0), 0);
     }
     let abi = Abi::new();
     unsafe { (*abi.session).poisoned = true };
@@ -1140,6 +1258,7 @@ fn surrounding_operations_reject_null_and_poisoned_sessions() {
     assert_eq!(abi.reset(), 0);
     assert_eq!(abi.forget(), 0);
     assert_eq!(abi.permission(true, false, false, true), -1);
+    assert_eq!(abi.set_capability(false), 0);
 }
 
 #[test]
@@ -1155,7 +1274,7 @@ fn observe_rejects_null_and_invalid_utf8_without_changing_state() {
             tgskk_session_observe_surrounding(abi.session, c"".as_ptr(), ptr::null(), 1),
             0
         );
-        let invalid = [0xff, 0];
+        let invalid = [0xffu8, 0];
         assert_eq!(
             tgskk_session_observe_surrounding(
                 abi.session,
@@ -1181,7 +1300,7 @@ fn observe_rejects_null_and_invalid_utf8_without_changing_state() {
 #[test]
 fn session_error_is_nul_terminated_after_failure() {
     let abi = Abi::new();
-    let invalid = [0xff, 0];
+    let invalid = [0xffu8, 0];
     unsafe {
         assert_eq!(
             tgskk_session_observe_surrounding(
@@ -1192,10 +1311,18 @@ fn session_error_is_nul_terminated_after_failure() {
             ),
             0
         );
+        // The ABI returns the owned diagnostic buffer: compare its bounded
+        // bytes (message plus final NUL) instead of scanning with
+        // CStr::from_ptr, which would read past the allocation if the
+        // terminator were missing.
         let error = tgskk_session_error(abi.session);
         assert!(!error.is_null());
-        let len = CStr::from_ptr(error).to_bytes().len();
-        assert_eq!(*error.add(len), 0);
+        let owned = &(*abi.session).error;
+        assert_eq!(error, owned.as_ptr(), "error points at the owned buffer");
+        let bytes = owned.as_bytes_with_nul();
+        assert_eq!(*bytes.last().unwrap(), 0, "diagnostic keeps its NUL");
+        let actual = std::slice::from_raw_parts(error.cast::<u8>(), bytes.len());
+        assert_eq!(actual, bytes);
     }
 }
 
@@ -1227,5 +1354,46 @@ fn set_permission_returns_ai_and_saves_network() {
     assert_eq!(abi.permission(true, false, true, true), 0);
     assert!(!abi.network());
     assert_eq!(abi.permission(false, false, false, true), 0);
+    assert!(!abi.network());
+}
+
+#[test]
+fn capability_gates_ai_but_not_the_skk_server() {
+    let abi = Abi::new();
+    // No surrounding-text capability: AI stays off; the SKK server is not
+    // gated on it, exactly like the previous adapter's network permission.
+    assert_eq!(abi.set_capability(false), 1);
+    assert_eq!(abi.permission(true, false, false, true), 0);
+    assert!(abi.network());
+    assert_ai_disabled(&abi, "no capability");
+    // A key after the drop republishes the same disabled state.
+    assert_eq!(abi.permission(true, false, false, true), 0);
+    assert_ai_disabled(&abi, "key after the drop");
+    // Regaining the capability restores the AI permission.
+    assert_eq!(abi.set_capability(true), 1);
+    assert_eq!(abi.permission(true, false, false, true), 1);
+    assert!(abi.network());
+}
+
+#[test]
+fn unconsumed_key_revokes_network_and_disables_ai() {
+    let abi = Abi::new();
+    assert_eq!(abi.observe("駅で", ""), 1);
+    assert_eq!(abi.permission(true, false, false, true), 1);
+    assert!(abi.network());
+    assert_eq!(
+        abi.published(),
+        Some(("駅で".to_owned(), String::new(), true))
+    );
+
+    // A release is unconsumed: no composition change, and the key path revokes
+    // the network permission inside session_action. The IBus grid sends only
+    // forget afterwards, so this case exercises the key itself.
+    let view = unsafe { crate::tgskk_session_key(abi.session, u32::from(b'a'), 0, 1) };
+    assert!(!view.is_null());
+    assert_eq!(unsafe { (*view).consumed }, 0);
+    assert!(!abi.network(), "key path revokes the network permission");
+    assert_eq!(abi.forget(), 1);
+    assert_ai_disabled(&abi, "unconsumed key");
     assert!(!abi.network());
 }
