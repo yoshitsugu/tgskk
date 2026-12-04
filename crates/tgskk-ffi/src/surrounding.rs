@@ -168,7 +168,9 @@ unsafe extern "C" fn tgskk_session_set_permission(
 }
 
 /// Record whether the host supports surrounding text (`IBus`
-/// `IBUS_CAP_SURROUNDING_TEXT`); starts true. While false, AI is disabled by
+/// `IBUS_CAP_SURROUNDING_TEXT`); starts false, so a session that was rebuilt
+/// after `tgskk_session_free` cannot enable AI until the adapter reports the
+/// capability again. While false, AI is disabled by
 /// `tgskk_session_set_permission` and the adapter forgets the text. Only the
 /// capability is stored here, so the adapter's following `set_permission`
 /// publishes the resulting state, exactly like the previous `context()` call.

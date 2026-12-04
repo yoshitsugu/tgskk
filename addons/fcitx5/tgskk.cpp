@@ -386,6 +386,11 @@ private:
     auto *session = state->session.get();
     const auto &surrounding = ic->surroundingText();
     const auto caps = ic->capabilityFlags();
+    // The session starts without the surrounding-text capability so a host
+    // that cannot report the caret keeps AI off. fcitx5 has no dedicated
+    // capability bit, so the supported state is reported on every context
+    // update; the AI permission still needs valid, permitted text below.
+    tgskk_session_set_capability(session, 1);
     state->sensitive = caps.testAny(CapabilityFlag::PasswordOrSensitive) ||
                        caps.test(CapabilityFlag::Disable);
     const bool selection =

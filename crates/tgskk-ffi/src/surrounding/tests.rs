@@ -70,13 +70,34 @@ fn chars(count: usize, fill: char) -> String {
 struct Abi {
     runtime: *mut TgskkRuntime,
     session: *mut TgskkSession,
+    /// `false` when the runtime is borrowed (e.g. across `render(nullptr)`);
+    /// only owned runtimes are released in `Drop`.
+    owns_runtime: bool,
 }
 
 impl Abi {
     fn new() -> Self {
-        let runtime = runtime();
+        Self::with_owned_runtime(runtime())
+    }
+
+    /// Build a session on a runtime the caller keeps, as the adapters do
+    /// after `render(nullptr)` freed only the session.
+    fn with_shared_runtime(runtime: *mut TgskkRuntime) -> Self {
         let session = new_session(runtime);
-        Self { runtime, session }
+        Self {
+            runtime,
+            session,
+            owns_runtime: false,
+        }
+    }
+
+    fn with_owned_runtime(runtime: *mut TgskkRuntime) -> Self {
+        let session = new_session(runtime);
+        Self {
+            runtime,
+            session,
+            owns_runtime: true,
+        }
     }
 
     fn observe(&self, left: &str, right: &str) -> u8 {
@@ -148,7 +169,9 @@ impl Drop for Abi {
     fn drop(&mut self) {
         unsafe {
             tgskk_session_free(self.session);
-            tgskk_runtime_free(self.runtime);
+            if self.owns_runtime {
+                tgskk_runtime_free(self.runtime);
+            }
         }
     }
 }
@@ -189,6 +212,9 @@ fn fcitx5_update(
     sensitive: bool,
     zenz: bool,
 ) {
+    // updateContext reports the capability on every call; the session starts
+    // without it (F1).
+    assert_eq!(abi.set_capability(true), 1);
     match crate::surrounding::reference::caret_offset(text, cursor).filter(|_| valid) {
         Some(caret) => assert_eq!(abi.observe(&text[..caret], &text[caret..]), 1),
         None => assert_eq!(abi.invalid(), 1),
@@ -284,6 +310,7 @@ impl Fields {
 fn fcitx5_stale_snapshot_keeps_local_commit() {
     let mut cpp = CppFcitx5::new();
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
 
     cpp.update_context(true, "駅で", 2, 2, true, false, true);
     fcitx5_update(&abi, true, "駅で", 2, 2, false, true);
@@ -303,6 +330,7 @@ fn fcitx5_stale_snapshot_keeps_local_commit() {
 fn fcitx5_changed_snapshot_replaces_local_commit() {
     let mut cpp = CppFcitx5::new();
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
     cpp.update_context(true, "駅で", 2, 2, true, false, true);
     fcitx5_update(&abi, true, "駅で", 2, 2, false, true);
     cpp.render_commit("汽車");
@@ -319,6 +347,7 @@ fn fcitx5_changed_snapshot_replaces_local_commit() {
 fn fcitx5_invalid_snapshot_forgets_only_after_observation() {
     let mut cpp = CppFcitx5::new();
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
 
     // No snapshot yet: a local commit survives an invalid surrounding text.
     cpp.render_commit("汽車");
@@ -341,6 +370,7 @@ fn fcitx5_invalid_snapshot_forgets_only_after_observation() {
 fn commit_truncates_left_to_96_chars_on_char_boundary() {
     let mut cpp = CppFcitx5::new();
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
     let base = chars(95, '漢');
     cpp.update_context(true, &base, 95, 95, true, false, true);
     fcitx5_update(&abi, true, &base, 95, 95, false, true);
@@ -356,6 +386,7 @@ fn commit_truncates_left_to_96_chars_on_char_boundary() {
 fn right_context_stops_at_line_break_and_32_chars() {
     let mut cpp = CppFcitx5::new();
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
     let long = chars(33, 'あ');
     let emoji = format!("{}{}", chars(31, 'あ'), "🚗🚗");
     for right in [
@@ -377,6 +408,7 @@ fn right_context_stops_at_line_break_and_32_chars() {
 fn sensitive_field_disables_ai_and_network_and_ignores_commit() {
     let mut cpp = CppFcitx5::new();
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
     cpp.update_context(true, "駅で", 2, 2, true, true, true);
     fcitx5_update(&abi, true, "駅で", 2, 2, true, true);
     assert!(!abi.network());
@@ -394,6 +426,7 @@ fn sensitive_field_disables_ai_and_network_and_ignores_commit() {
 fn ai_off_keeps_network_permission() {
     let mut cpp = CppFcitx5::new();
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
     cpp.update_context(true, "駅で", 2, 2, true, false, false);
     fcitx5_update(&abi, true, "駅で", 2, 2, false, false);
     assert!(abi.network(), "SKK server stays allowed when AI is off");
@@ -406,6 +439,7 @@ fn ai_off_keeps_network_permission() {
 fn unconsumed_key_forgets_and_disables_ai() {
     let mut cpp = CppFcitx5::new();
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
     cpp.update_context(true, "駅で", 2, 2, true, false, true);
     fcitx5_update(&abi, true, "駅で", 2, 2, false, true);
     cpp.render_commit("汽車");
@@ -423,6 +457,7 @@ fn unconsumed_key_forgets_and_disables_ai() {
 fn fcitx5_clear_and_reload_forget_the_ai_context() {
     let mut cpp = CppFcitx5::new();
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
     cpp.update_context(true, "駅で", 2, 2, true, false, true);
     fcitx5_update(&abi, true, "駅で", 2, 2, false, true);
 
@@ -442,6 +477,9 @@ fn fcitx5_clear_and_reload_forget_the_ai_context() {
 fn ibus_reset_restores_host_snapshot_not_local_commit() {
     let mut cpp = CppIbus::new();
     let abi = Abi::new();
+    // IBus reports IBUS_CAP_SURROUNDING_TEXT in set_capabilities; the session
+    // starts without it (F1).
+    assert_eq!(abi.set_capability(true), 1);
     cpp.focus_in();
     ibus_context(&abi, true, false, false, true);
     cpp.surrounding("駅で", 2, 2);
@@ -490,6 +528,9 @@ fn ibus_reset_restores_host_snapshot_not_local_commit() {
 fn ibus_reset_without_permission_forgets() {
     let mut cpp = CppIbus::new();
     let abi = Abi::new();
+    // IBus reports IBUS_CAP_SURROUNDING_TEXT in set_capabilities; the session
+    // starts without it (F1).
+    assert_eq!(abi.set_capability(true), 1);
     cpp.focus_in();
     ibus_context(&abi, true, false, false, true);
     cpp.surrounding("駅で", 2, 2);
@@ -515,6 +556,9 @@ fn ibus_reset_without_permission_forgets() {
 fn ibus_out_of_range_cursor_forgets_and_marks_selection() {
     let mut cpp = CppIbus::new();
     let abi = Abi::new();
+    // IBus reports IBUS_CAP_SURROUNDING_TEXT in set_capabilities; the session
+    // starts without it (F1).
+    assert_eq!(abi.set_capability(true), 1);
     cpp.focus_in();
     ibus_context(&abi, true, false, false, true);
     cpp.surrounding("駅で", 2, 2);
@@ -534,6 +578,9 @@ fn ibus_out_of_range_cursor_forgets_and_marks_selection() {
 fn ibus_content_change_forgets() {
     let mut cpp = CppIbus::new();
     let abi = Abi::new();
+    // IBus reports IBUS_CAP_SURROUNDING_TEXT in set_capabilities; the session
+    // starts without it (F1).
+    assert_eq!(abi.set_capability(true), 1);
     cpp.focus_in();
     ibus_context(&abi, true, false, false, true);
     cpp.surrounding("駅で", 2, 2);
@@ -561,6 +608,9 @@ fn ibus_content_change_forgets() {
 fn ibus_capabilities_without_surrounding_forget() {
     let mut cpp = CppIbus::new();
     let abi = Abi::new();
+    // IBus reports IBUS_CAP_SURROUNDING_TEXT in set_capabilities; the session
+    // starts without it (F1).
+    assert_eq!(abi.set_capability(true), 1);
     cpp.focus_in();
     ibus_context(&abi, true, false, false, true);
     cpp.surrounding("駅で", 2, 2);
@@ -596,6 +646,9 @@ fn ibus_capabilities_without_surrounding_forget() {
 fn ibus_focus_and_null_render_forget_the_ai_context() {
     let mut cpp = CppIbus::new();
     let abi = Abi::new();
+    // IBus reports IBUS_CAP_SURROUNDING_TEXT in set_capabilities; the session
+    // starts without it (F1).
+    assert_eq!(abi.set_capability(true), 1);
     cpp.focus_in();
     ibus_context(&abi, true, false, false, true);
     cpp.surrounding("駅で", 2, 2);
@@ -618,6 +671,9 @@ fn ibus_focus_and_null_render_forget_the_ai_context() {
 fn ibus_focus_in_after_focus_out_starts_empty() {
     let mut cpp = CppIbus::new();
     let abi = Abi::new();
+    // IBus reports IBUS_CAP_SURROUNDING_TEXT in set_capabilities; the session
+    // starts without it (F1).
+    assert_eq!(abi.set_capability(true), 1);
     cpp.focus_in();
     ibus_context(&abi, true, false, false, true);
     cpp.surrounding("駅で", 2, 2);
@@ -653,6 +709,7 @@ fn ibus_focus_in_after_focus_out_starts_empty() {
 fn sensitive_after_observation_disables_the_assistance_context() {
     // The guard that a password field must not keep the previous AI text.
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
     assert_eq!(abi.observe("駅で", "に乗る"), 1);
     assert_eq!(abi.permission(true, false, false, true), 1);
     assert_eq!(
@@ -661,6 +718,110 @@ fn sensitive_after_observation_disables_the_assistance_context() {
     );
     assert_eq!(abi.permission(true, true, false, true), 0);
     assert_ai_disabled(&abi, "password field");
+}
+
+/// F1: `IBus` `render(nullptr)` frees the session; the replacement starts
+/// with the capability off, so a host that never reported
+/// `IBUS_CAP_SURROUNDING_TEXT` cannot re-enable AI on the next key.
+#[test]
+fn rebuilt_session_starts_without_the_surrounding_capability() {
+    let runtime = runtime();
+    // The first session never reported a capability (no set_capabilities).
+    {
+        let abi = Abi::with_shared_runtime(runtime);
+        assert_eq!(abi.observe("駅で", ""), 1);
+        assert_eq!(abi.permission(true, false, false, true), 0);
+        assert_ai_disabled(&abi, "new session without a capability");
+        assert!(
+            abi.network(),
+            "the SKK server is not gated on the capability"
+        );
+
+        // render(nullptr): forget, then free. The adapter builds the next
+        // session from the runtime alone, so the capability cannot survive
+        // the drop.
+        assert_eq!(abi.forget(), 1);
+    }
+    // `render(nullptr)` frees the session; the runtime outlives it.
+    let rebuilt = Abi::with_shared_runtime(runtime);
+    assert_eq!(rebuilt.observe("駅で", ""), 1);
+    assert_eq!(rebuilt.permission(true, false, false, true), 0);
+    assert_ai_disabled(&rebuilt, "rebuilt session");
+    assert!(rebuilt.network());
+}
+
+/// F3: focusOut then focusIn with surrounding text still unsupported keeps
+/// the AI context empty. The trailing `context()` of focusIn re-enables an
+/// empty context, but only once the host reported the capability.
+#[test]
+fn focus_out_and_in_without_capability_keeps_ai_off() {
+    let abi = Abi::new();
+    assert_eq!(abi.observe("駅で", ""), 1);
+    assert_eq!(abi.permission(true, false, false, true), 0);
+
+    // focusOut: context(focused=false), then reset.
+    assert_eq!(abi.permission(false, false, false, true), 0);
+    assert_eq!(abi.reset(), 1);
+    assert_ai_disabled(&abi, "focus out without capability");
+
+    // focusIn: context(focused=false), reset, then the trailing context with
+    // focused=true. IBus does not resend the capability, so AI stays off.
+    assert_eq!(abi.permission(false, false, false, true), 0);
+    assert_eq!(abi.reset(), 1);
+    assert_eq!(abi.permission(true, false, false, true), 0);
+    assert_ai_disabled(&abi, "focus in without capability");
+    assert!(abi.network(), "network returns with focus");
+
+    // Once the host reports the capability, the next context() enables it.
+    assert_eq!(abi.set_capability(true), 1);
+    assert_eq!(abi.permission(true, false, false, true), 1);
+    assert_eq!(
+        abi.published(),
+        Some((String::new(), String::new(), true)),
+        "capability regained after focus in"
+    );
+}
+
+/// F3: a sensitive field on -> off -> on keeps the text out of the AI context
+/// throughout, and only the permitted state republishes enabled text.
+#[test]
+fn sensitive_flip_repeatedly_disables_the_context() {
+    let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
+    assert_eq!(abi.observe("駅で", "に乗る"), 1);
+    assert_eq!(abi.permission(true, false, false, true), 1);
+    assert_eq!(
+        abi.published(),
+        Some(("駅で".to_owned(), "に乗る".to_owned(), true))
+    );
+
+    for round in 0..2 {
+        // Sensitive: no network, no AI, text dropped.
+        assert_eq!(abi.permission(true, true, false, true), 0);
+        assert!(!abi.network(), "sensitive {round}: network");
+        assert_ai_disabled(&abi, &format!("sensitive {round}"));
+        // A commit in the field never returns.
+        assert_eq!(abi.commit("汽車"), 1);
+        assert_eq!(abi.fields(), Fields::empty(), "sensitive {round}: commit");
+        // The host reports the field normal again but sends no text: the
+        // empty context is republished, not the pre-sensitive text.
+        assert_eq!(abi.permission(true, false, false, true), 1);
+        assert!(abi.network(), "normal {round}: network");
+        assert_eq!(
+            abi.published(),
+            Some((String::new(), String::new(), true)),
+            "normal {round}: empty context only"
+        );
+        assert_eq!(abi.fields(), Fields::empty(), "normal {round}: state");
+        // Fresh host text is needed before AI sees anything again.
+        assert_eq!(abi.observe("駅で", "に乗る"), 1);
+        assert_eq!(abi.permission(true, false, false, true), 1);
+        assert_eq!(
+            abi.published(),
+            Some(("駅で".to_owned(), "に乗る".to_owned(), true)),
+            "observed {round}"
+        );
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1345,6 +1506,8 @@ fn display_state_does_not_need_a_session() {
 #[test]
 fn set_permission_returns_ai_and_saves_network() {
     let abi = Abi::new();
+    // The AI permission needs the host's surrounding-text capability.
+    assert_eq!(abi.set_capability(true), 1);
     assert_eq!(abi.permission(true, false, false, false), 0);
     assert!(abi.network());
     assert_eq!(abi.permission(true, false, false, true), 1);
@@ -1378,6 +1541,7 @@ fn capability_gates_ai_but_not_the_skk_server() {
 #[test]
 fn unconsumed_key_revokes_network_and_disables_ai() {
     let abi = Abi::new();
+    assert_eq!(abi.set_capability(true), 1);
     assert_eq!(abi.observe("駅で", ""), 1);
     assert_eq!(abi.permission(true, false, false, true), 1);
     assert!(abi.network());

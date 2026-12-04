@@ -73,8 +73,10 @@ struct TgskkSession {
     network_allowed: Rc<Cell<bool>>,
     lookup_pending: Rc<Cell<bool>>,
     defer_missing: Rc<Cell<bool>>,
-    /// Whether the host reported surrounding-text support. Starts true so the
-    /// adapters that do not set a capability keep the previous behaviour.
+    /// Whether the host reported surrounding-text support. Starts false: an
+    /// adapter that never reports the capability keeps AI off instead of
+    /// enabling it from host text it cannot verify, and a session rebuilt after
+    /// `render(nullptr)` releases the old one starts safe again.
     capability: Rc<Cell<bool>>,
     assistance: Option<Assistance>,
     view: TgskkView,
@@ -100,7 +102,7 @@ impl TgskkSession {
             network_allowed: Rc::new(Cell::new(false)),
             lookup_pending: Rc::new(Cell::new(false)),
             defer_missing: Rc::new(Cell::new(false)),
-            capability: Rc::new(Cell::new(true)),
+            capability: Rc::new(Cell::new(false)),
             assistance: None,
             view: TgskkView {
                 consumed: 0,

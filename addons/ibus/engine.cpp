@@ -73,6 +73,10 @@ Resources::~Resources() {
 struct State {
   TgskkSession *session = nullptr;
   bool focused = false, sensitive = false, selection = false;
+  // The client's IBUS_CAP_SURROUNDING_TEXT from its last set_capabilities.
+  // Kept across sessions so a rebuilt session starts with what the host
+  // reported, not with the AI-safe default.
+  bool surroundingCapability = false;
   // From the last render; the key and click handlers recompute the page start
   // from the current view instead of using this.
   TgskkDisplayState display{};
@@ -224,6 +228,11 @@ static bool initialize(State &s) {
     g_warning("%s", errorMessage(error).c_str());
     return false;
   }
+  // Sessions start without the surrounding-text capability so a host that
+  // never reported it keeps AI off. The host's capability outlives the
+  // session (render(nullptr) frees it, focusIn and key rebuild it), so a new
+  // session inherits the last reported value before focusIn's context().
+  tgskk_session_set_capability(s.session, s.surroundingCapability ? 1 : 0);
   if (!tgskk_session_set_zenz(s.session, resources->ai) ||
       !tgskk_session_set_skkserv(s.session, resources->server)) {
     g_warning("%s", tgskk_session_error(s.session));
@@ -426,6 +435,7 @@ static void tgskk_engine_class_init(TgskkEngineClass *klass) {
     // reads the flag in the context() call below, instead of being re-enabled
     // by the permission update that follows.
     const bool surrounding = caps & IBUS_CAP_SURROUNDING_TEXT;
+    state(e).surroundingCapability = surrounding;
     tgskk_session_set_capability(state(e).session, surrounding);
     if (!surrounding) {
       tgskk_session_forget_surrounding(state(e).session);

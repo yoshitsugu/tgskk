@@ -150,10 +150,12 @@ int8_t tgskk_session_set_permission(TgskkSession *session, uint8_t focused,
                                     uint8_t sensitive, uint8_t selection,
                                     uint8_t ai_enabled);
 /* Whether the host supports surrounding text (IBus
- * IBUS_CAP_SURROUNDING_TEXT); starts 1. While 0, set_permission denies AI and
- * the adapter forgets the text. Returns 1, or 0 for a NULL or poisoned
- * session (the flag is unchanged). The next set_permission publishes the
- * resulting state, so call it after this one like any other context update. */
+ * IBUS_CAP_SURROUNDING_TEXT); starts 0. While 0, set_permission denies AI and
+ * the adapter forgets the text. Adapters report it before the permission and
+ * again when they rebuild a session they freed. Returns 1, or 0 for a NULL or
+ * poisoned session (the flag is unchanged). The next set_permission publishes
+ * the resulting state, so call it after this one like any other context update.
+ */
 uint8_t tgskk_session_set_capability(TgskkSession *session, uint8_t available);
 
 /* SKK server workers start idle. Only conversions with no local candidates
