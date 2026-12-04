@@ -5,6 +5,7 @@
 #include "../common/mode_colors.h"
 #include <algorithm>
 #include <cstring>
+#include <string>
 #include <filesystem>
 #include <stdexcept>
 
@@ -70,25 +71,13 @@ Resources::~Resources() {
   tgskk_zenz_free(ai);
   tgskk_skkserv_free(server);
 }
-static std::string suffix(const std::string &text) {
-  const auto count = g_utf8_strlen(text.c_str(), -1);
-  return count > 96 ? g_utf8_offset_to_pointer(text.c_str(), count - 96) : text;
-}
-static std::string linePrefix(const char *text) {
-  const std::string line(text, std::strcspn(text, "\r\n"));
-  const auto count = g_utf8_strlen(line.c_str(), -1);
-  return count > 32
-             ? line.substr(0, g_utf8_offset_to_pointer(line.c_str(), 32) -
-                                  line.c_str())
-             : line;
-}
 struct State {
   TgskkSession *session = nullptr;
-  bool focused = false, sensitive = false, selection = false, observed = false;
+  bool focused = false, sensitive = false, selection = false;
   bool list = false;
   size_t offset = 0;
   guint indicatorTimer = 0;
-  std::string left, right, snapshot;
+  // The session keeps the left/right/observed/snapshot mirror.
   ~State() {
     if (indicatorTimer) {
       g_source_remove(indicatorTimer);
@@ -96,10 +85,9 @@ struct State {
     tgskk_session_free(session);
   }
   void forget() {
-    left.clear();
-    right.clear();
-    snapshot.clear();
-    observed = false;
+    if (session) {
+      tgskk_session_update_surrounding(session, nullptr, nullptr, 0);
+    }
   }
 };
 struct TgskkEngine {
@@ -132,7 +120,12 @@ static void render(IBusEngine *engine, const TgskkView *view) {
   }
   if (*view->committed) {
     if (!s.sensitive) {
-      s.left = suffix(s.left + view->committed);
+      // The local commit extends the left context; the snapshot the host
+      // still reports must not discard it.
+      const std::string left =
+          std::string(tgskk_session_surrounding_left(s.session)) +
+          view->committed;
+      tgskk_session_adopt_surrounding(s.session, left.c_str(), 1);
     }
     ibus_engine_commit_text(engine, ibus_text_new_from_string(view->committed));
     resources->scheduleSave();
@@ -202,9 +195,12 @@ static void render(IBusEngine *engine, const TgskkView *view) {
 }
 static void reset(IBusEngine *engine) {
   auto &s = state(engine);
-  // IBus deduplicates unchanged surrounding text across composition resets.
-  if (s.focused && !s.sensitive && !s.selection && s.observed) {
-    s.left = s.snapshot;
+  // IBus deduplicates unchanged surrounding text across composition resets,
+  // so the remembered snapshot is restored (same truncation, same value) and
+  // any newer local commit is rolled back to it. Focus loss and sensitive
+  // fields forget the context instead.
+  if (s.session && s.focused && !s.sensitive && !s.selection) {
+    tgskk_session_rollback_surrounding(s.session);
   } else {
     s.forget();
   }
@@ -214,13 +210,13 @@ static void reset(IBusEngine *engine) {
 }
 static void context(IBusEngine *engine) {
   auto &s = state(engine);
-  const bool allowed = s.focused && !s.sensitive && !s.selection;
-  tgskk_session_network_allowed(s.session, allowed);
-  if (!allowed || !resources->config.ai) {
+  const bool allowed = tgskk_session_ai_allowed(
+      s.session, s.focused, s.sensitive, s.selection, resources->config.ai);
+  if (!allowed) {
     s.forget();
-    tgskk_session_context(s.session, nullptr, nullptr, 0);
-  } else {
-    tgskk_session_context(s.session, s.left.c_str(), s.right.c_str(), 1);
+  } else if (s.session) {
+    tgskk_session_context(s.session, tgskk_session_surrounding_left(s.session),
+                          tgskk_session_surrounding_right(s.session), 1);
   }
 }
 static void page(IBusEngine *engine, bool forward, bool registration) {
@@ -337,7 +333,6 @@ static gboolean key(IBusEngine *engine, guint symbol, guint, guint modifiers) {
   }
   if (!consumed) {
     s.forget();
-    tgskk_session_context(s.session, nullptr, nullptr, 0);
   }
   return consumed;
 }
@@ -379,14 +374,10 @@ static void surrounding(IBusEngine *engine, IBusText *text, guint cursor,
     s.forget();
   } else {
     const auto *caret = g_utf8_offset_to_pointer(text->text, cursor);
-    const auto left = suffix(std::string(text->text, caret - text->text));
     // Committing inserts at the caret, so the right side stays current.
-    s.right = linePrefix(caret);
-    if (!s.observed || s.snapshot != left) {
-      s.left = left;
-      s.snapshot = left;
-      s.observed = true;
-    }
+    tgskk_session_update_surrounding(
+        s.session, std::string(text->text, caret - text->text).c_str(), caret,
+        1);
   }
   context(engine);
 }

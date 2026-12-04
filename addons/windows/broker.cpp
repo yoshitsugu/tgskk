@@ -462,6 +462,8 @@ public:
           foreground = job.client.get();
         }
         const bool active = (q.permissions & 4) != 0;
+        // Text arrives already truncated; the host's permission bits stay on
+        // the raw entry point so the AI/network split is unchanged.
         tgskk_session_context(session.input, active ? q.context.c_str() : "",
                               active ? q.right.c_str() : "",
                               active && (q.permissions & 1));
@@ -512,12 +514,17 @@ public:
         throw std::runtime_error(tgskk_session_error(session.input));
       if (view->candidate_count > 1000000)
         throw std::runtime_error("Candidate count limit");
+      const TgskkDisplayState display = tgskk_session_display_state(
+          session.input, config.inlineCandidates, tgskk::candidatePageSize);
+      // The generation and mode the TSF client sees are the ones mirrored
+      // into the session, so the wire values and the Rust display state agree.
+      const uint8_t mode = modeFromLabel(view->mode_label);
+      (void)tgskk_session_display_mode(session.input, session.generation, mode);
       reply.generation = session.generation;
-      reply.count = static_cast<uint32_t>(view->candidate_count);
-      reply.selected = static_cast<uint32_t>(view->selected);
-      reply.start = static_cast<uint32_t>(
-          tgskk::candidatePageStart(reply.selected, config.inlineCandidates));
-      reply.mode = modeFromLabel(view->mode_label);
+      reply.count = static_cast<uint32_t>(display.count);
+      reply.selected = static_cast<uint32_t>(display.selected);
+      reply.start = static_cast<uint32_t>(display.page_start());
+      reply.mode = mode;
       reply.preedit = view->preedit;
       reply.label = view->mode_label;
       const bool action = q.op == Op::Key || q.op == Op::Choose ||

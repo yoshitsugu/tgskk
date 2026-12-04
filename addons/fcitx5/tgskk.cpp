@@ -132,16 +132,10 @@ public:
   Session session{nullptr, tgskk_session_free};
   uint64_t generation = 0;
   size_t candidateOffset = 0;
-  std::string left;
-  std::string right;
-  std::string observedLeft;
-  bool observed = false;
   bool sensitive = false;
+  // The session keeps the left/right/observed mirror; C++ only names it.
   void forgetContext() {
-    left.clear();
-    right.clear();
-    observedLeft.clear();
-    observed = false;
+    tgskk_session_update_surrounding(session.get(), nullptr, nullptr, 0);
   }
 };
 
@@ -269,7 +263,6 @@ public:
     render(ic, view);
     if (view && !view->consumed) {
       state->forgetContext();
-      tgskk_session_context(session, nullptr, nullptr, 0);
       tgskk_session_network_allowed(session, 0);
     }
   }
@@ -390,54 +383,44 @@ private:
     render(ic, view);
   }
 
-  static std::string suffix(const std::string &text) {
-    const auto length = utf8::length(text);
-    return length > 96
-               ? text.substr(utf8::ncharByteLength(text.begin(), length - 96))
-               : text;
-  }
-
-  static std::string linePrefix(const std::string &text) {
-    const auto line = text.substr(0, text.find_first_of("\r\n"));
-    const auto length = utf8::length(line);
-    return length > 32 ? line.substr(0, utf8::ncharByteLength(line.begin(), 32))
-                       : line;
-  }
-
+  // Truncation, snapshot adoption and the AI permission live in
+  // tgskk-frontend; this only decodes the host's surrounding text.
   void updateContext(InputContext *ic) {
     auto *state = ic->propertyFor(&factory_);
+    if (!state->session) {
+      return;
+    }
+    auto *session = state->session.get();
     const auto &surrounding = ic->surroundingText();
     const auto caps = ic->capabilityFlags();
     state->sensitive = caps.testAny(CapabilityFlag::PasswordOrSensitive) ||
-                       caps.test(CapabilityFlag::Disable);
+                       caps.testAny(CapabilityFlag::Disable);
     const bool selection =
         surrounding.isValid() && surrounding.cursor() != surrounding.anchor();
-    const bool allowed = !state->sensitive && !selection && ic->hasFocus();
-    tgskk_session_network_allowed(state->session.get(), allowed);
-    if (!allowed || !*config_.zenzEnabled) {
+    const bool allowed = tgskk_session_ai_allowed(
+        session, ic->hasFocus() ? 1 : 0, state->sensitive ? 1 : 0,
+        selection ? 1 : 0, *config_.zenzEnabled ? 1 : 0);
+    if (!allowed) {
       state->forgetContext();
-      tgskk_session_context(state->session.get(), nullptr, nullptr, 0);
       return;
     }
-    if (!surrounding.isValid() && state->observed) {
-      state->forgetContext();
-    }
-    if (surrounding.isValid()) {
+    // An invalid offset is never observed: the previous C++ code read
+    // outside the string, which this guards instead of reproducing.
+    if (!surrounding.isValid() || surrounding.cursor() < 0 ||
+        static_cast<size_t>(surrounding.cursor()) > surrounding.text().size()) {
+      tgskk_session_adopt_surrounding(session, nullptr, 0);
+    } else {
       const auto caret = utf8::ncharByteLength(surrounding.text().begin(),
                                                surrounding.cursor());
-      const auto left = suffix(surrounding.text().substr(0, caret));
       // Committing inserts at the caret, so the right side stays current.
-      state->right = linePrefix(surrounding.text().substr(caret));
-      // Applications may acknowledge commitString after subsequent keys arrive.
-      // An unchanged snapshot must not discard our newer local commits.
-      if (!state->observed || state->observedLeft != left) {
-        state->left = left;
-        state->observedLeft = left;
-        state->observed = true;
-      }
+      // Applications may acknowledge commitString after subsequent keys
+      // arrive: an unchanged snapshot does not discard newer local commits.
+      tgskk_session_update_surrounding(
+          session, surrounding.text().substr(0, caret).c_str(),
+          surrounding.text().substr(caret).c_str(), 1);
     }
-    tgskk_session_context(state->session.get(), state->left.c_str(),
-                          state->right.c_str(), 1);
+    tgskk_session_context(session, tgskk_session_surrounding_left(session),
+                          tgskk_session_surrounding_right(session), 1);
   }
 
   void configure(const TgskkConfig &next, bool persist) {
@@ -605,7 +588,12 @@ private:
     panel.reset();
     if (commit && *view->committed) {
       if (!state->sensitive) {
-        state->left = suffix(state->left + view->committed);
+        // The local commit extends the left context; the next snapshot that
+        // still shows the old text must not discard it.
+        const std::string left =
+            std::string(tgskk_session_surrounding_left(state->session.get())) +
+            view->committed;
+        tgskk_session_adopt_surrounding(state->session.get(), left.c_str(), 1);
       }
       ic->commitString(view->committed);
     }
@@ -648,6 +636,7 @@ private:
     }
     ic->updatePreedit();
     ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+    tgskk_session_display_mode(state->session.get(), state->generation, 0);
     if (view->mode_changed) {
       ic->updateUserInterface(UserInterfaceComponent::StatusArea);
       if (showMode && *config_.modeIndicator && ic->hasFocus()) {
