@@ -10,6 +10,7 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 tgskk-core = { path = "../tgskk-core", version = "0.2.0" }
+tgskk-frontend = { path = "../tgskk-frontend", version = "0.2.0" }
 tgskk-skkserv = { path = "../tgskk-skkserv", version = "0.2.0" }
 
 tgskk-zenz = { path = "../tgskk-zenz", version = "0.2.0" }

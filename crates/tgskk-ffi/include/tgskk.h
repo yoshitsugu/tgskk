@@ -31,6 +31,32 @@ enum TgskkKey {
   TGSKK_KEY_PAGE_DOWN = 0xff56
 };
 
+/* Candidate paging policy owned by Rust (crates/tgskk-frontend). The values
+ * are mirrored by Rust tests that read this header, so keep them as plain
+ * enumerators; they are compile-time constants for C++ adapters. */
+enum TgskkCandidatePolicy {
+  TGSKK_CANDIDATE_PAGE_SIZE = 7,
+  TGSKK_DEFAULT_INLINE_CANDIDATES = 4
+};
+
+enum TgskkCandidateMoveKind {
+  TGSKK_CANDIDATE_STAY = 0,
+  TGSKK_CANDIDATE_CHOOSE = 1,
+  TGSKK_CANDIDATE_REGISTER = 2,
+  TGSKK_CANDIDATE_RETURN_TO_READING = 3
+};
+
+typedef struct TgskkCandidateMove {
+  uint8_t kind; /* enum TgskkCandidateMoveKind */
+  size_t index;
+} TgskkCandidateMove;
+
+typedef struct TgskkModeColors {
+  uint32_t background;
+  uint32_t foreground;
+  uint32_t border;
+} TgskkModeColors;
+
 /* All handles and their functions must stay on the creating thread. Sessions
  * share dictionary data, but never share composition state. A runtime may be
  * freed after its sessions have been created. Non-null pointers must be valid;
@@ -157,6 +183,25 @@ const char *tgskk_session_error(const TgskkSession *session);
 const char *tgskk_candidate_text(const TgskkSession *session, size_t index);
 const char *tgskk_candidate_annotation(const TgskkSession *session,
                                        size_t index);
+
+/* Pure candidate paging, same results as the previous C++ helpers. No handle
+ * is involved; any thread may call these. A zero page_size never pages. */
+size_t tgskk_candidate_page_start(size_t selected, size_t inline_count,
+                                  size_t page_size);
+/* register_at_end makes a forward move past the last page return
+ * TGSKK_CANDIDATE_REGISTER with the last candidate index. */
+TgskkCandidateMove tgskk_candidate_page_move(size_t count, size_t selected,
+                                             size_t inline_count,
+                                             uint8_t forward,
+                                             uint8_t register_at_end,
+                                             size_t page_size);
+size_t tgskk_candidate_step(size_t count, size_t selected, uint8_t forward);
+
+/* Colors for the label bytes [label, label + length); the label needs no NUL
+ * terminator, is compared as-is and need not be UTF-8. NULL selects the
+ * default colors, including NULL with a non-zero length. The bytes are only
+ * read for the duration of the call. */
+TgskkModeColors tgskk_mode_colors(const char *label, size_t length);
 
 #ifdef __cplusplus
 }

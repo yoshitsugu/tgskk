@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../broker_queue.h"
+#include "../../common/candidates.h"
+#include <algorithm>
 #include <cstdio>
 #include <stdexcept>
 using namespace tgskk::windows;

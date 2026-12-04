@@ -13,6 +13,7 @@ use tgskk_zenz::{Assistance, Status, Worker};
 
 use tgskk_core::input::{CskkDictionary, CskkKeyEvent, InputOutcome, InputSession, ModeChange};
 
+mod candidates;
 mod persistence;
 mod skkserv;
 
