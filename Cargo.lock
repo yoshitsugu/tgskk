@@ -858,6 +858,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "tgskk-frontend"
+version = "0.2.0"
+
+[[package]]
 name = "tgskk-process"
 version = "0.2.0"
 

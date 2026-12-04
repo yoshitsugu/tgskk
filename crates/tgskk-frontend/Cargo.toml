@@ -1,0 +1,12 @@
+[package]
+name = "tgskk-frontend"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "Host-independent frontend policy shared by the fcitx5, IBus and Windows adapters"
+
+[dependencies]
+
+[lints]
+workspace = true

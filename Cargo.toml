@@ -3,6 +3,7 @@ members = [
     "crates/tgskk-core",
     "crates/tgskk-process",
     "crates/tgskk-cli",
+    "crates/tgskk-frontend",
     "crates/tgskk-ffi",
     "crates/tgskk-skkserv",
     "crates/tgskk-zenz",
