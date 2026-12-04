@@ -70,36 +70,18 @@ Resources::~Resources() {
   tgskk_zenz_free(ai);
   tgskk_skkserv_free(server);
 }
-static std::string suffix(const std::string &text) {
-  const auto count = g_utf8_strlen(text.c_str(), -1);
-  return count > 96 ? g_utf8_offset_to_pointer(text.c_str(), count - 96) : text;
-}
-static std::string linePrefix(const char *text) {
-  const std::string line(text, std::strcspn(text, "\r\n"));
-  const auto count = g_utf8_strlen(line.c_str(), -1);
-  return count > 32
-             ? line.substr(0, g_utf8_offset_to_pointer(line.c_str(), 32) -
-                                  line.c_str())
-             : line;
-}
 struct State {
   TgskkSession *session = nullptr;
-  bool focused = false, sensitive = false, selection = false, observed = false;
-  bool list = false;
-  size_t offset = 0;
+  bool focused = false, sensitive = false, selection = false;
+  // From the last render; the key and click handlers recompute the page start
+  // from the current view instead of using this.
+  TgskkDisplayState display{};
   guint indicatorTimer = 0;
-  std::string left, right, snapshot;
   ~State() {
     if (indicatorTimer) {
       g_source_remove(indicatorTimer);
     }
     tgskk_session_free(session);
-  }
-  void forget() {
-    left.clear();
-    right.clear();
-    snapshot.clear();
-    observed = false;
   }
 };
 struct TgskkEngine {
@@ -121,19 +103,19 @@ static void render(IBusEngine *engine, const TgskkView *view) {
   }
   if (!view) {
     g_warning("%s", tgskk_session_error(s.session));
+    // Forget before releasing the session so the AI context is disabled.
+    tgskk_session_forget_surrounding(s.session);
     tgskk_session_free(s.session);
     s.session = nullptr;
     ibus_engine_hide_preedit_text(engine);
     ibus_engine_hide_lookup_table(engine);
     ibus_engine_hide_auxiliary_text(engine);
-    s.list = false;
-    s.forget();
+    s.display = TgskkDisplayState{};
     return;
   }
   if (*view->committed) {
-    if (!s.sensitive) {
-      s.left = suffix(s.left + view->committed);
-    }
+    // The session decides whether the field accepts context and truncates.
+    tgskk_session_commit_surrounding(s.session, view->committed);
     ibus_engine_commit_text(engine, ibus_text_new_from_string(view->committed));
     resources->scheduleSave();
   }
@@ -143,15 +125,13 @@ static void render(IBusEngine *engine, const TgskkView *view) {
                              IBUS_ATTR_UNDERLINE_SINGLE, 0, length);
   ibus_engine_update_preedit_text_with_mode(
       engine, preedit, length, length != 0, IBUS_ENGINE_PREEDIT_CLEAR);
-  s.list =
-      view->selecting && view->candidate_count &&
-      view->selected >= static_cast<size_t>(resources->config.inlineCandidates);
-  s.offset = s.list ? resources->config.inlineCandidates : 0;
-  if (s.list) {
+  s.display = tgskk::displayState(
+      *view, static_cast<size_t>(resources->config.inlineCandidates));
+  if (s.display.visible) {
     auto *table = ibus_lookup_table_new(tgskk::candidatePageSize,
-                                        view->selected - s.offset, TRUE, FALSE);
+                                        s.display.cursor, TRUE, FALSE);
     ibus_lookup_table_set_orientation(table, IBUS_ORIENTATION_VERTICAL);
-    for (size_t i = s.offset; i < view->candidate_count; ++i) {
+    for (size_t i = s.display.offset; i < view->candidate_count; ++i) {
       std::string candidate = tgskk_candidate_text(s.session, i);
       if (const char *annotation = tgskk_candidate_annotation(s.session, i)) {
         candidate += " " + std::string(annotation);
@@ -165,14 +145,15 @@ static void render(IBusEngine *engine, const TgskkView *view) {
   }
   ibus_engine_update_auxiliary_text(
       engine, ibus_text_new_from_string("AI-ranked"),
-      s.list && view->zenz_applied && !s.sensitive);
+      s.display.visible && view->zenz_applied && !s.sensitive);
   if (view->mode_changed) {
     auto *property = ibus_property_new(
         "mode", PROP_TYPE_NORMAL, ibus_text_new_from_string(view->mode_label),
         "", ibus_text_new_from_string("Input mode"), TRUE, TRUE,
         PROP_STATE_UNCHECKED, nullptr);
     ibus_engine_update_property(engine, property);
-    if (resources->config.indicator && s.focused && !length && !s.list) {
+    if (resources->config.indicator && s.focused && !length &&
+        !s.display.visible) {
       const char *space = g_unichar_iswide(g_utf8_get_char(view->mode_label))
                               ? "\u2005"
                               : "\u2002";
@@ -202,26 +183,17 @@ static void render(IBusEngine *engine, const TgskkView *view) {
 }
 static void reset(IBusEngine *engine) {
   auto &s = state(engine);
-  // IBus deduplicates unchanged surrounding text across composition resets.
-  if (s.focused && !s.sensitive && !s.selection && s.observed) {
-    s.left = s.snapshot;
-  } else {
-    s.forget();
-  }
+  // IBus deduplicates unchanged surrounding text across composition resets;
+  // the session restores the host snapshot and forgets when not permitted.
   if (s.session) {
+    tgskk_session_reset_to_snapshot(s.session);
     render(engine, tgskk_session_reset(s.session));
   }
 }
 static void context(IBusEngine *engine) {
   auto &s = state(engine);
-  const bool allowed = s.focused && !s.sensitive && !s.selection;
-  tgskk_session_network_allowed(s.session, allowed);
-  if (!allowed || !resources->config.ai) {
-    s.forget();
-    tgskk_session_context(s.session, nullptr, nullptr, 0);
-  } else {
-    tgskk_session_context(s.session, s.left.c_str(), s.right.c_str(), 1);
-  }
+  tgskk_session_set_permission(s.session, s.focused, s.sensitive, s.selection,
+                               resources->config.ai);
 }
 static void page(IBusEngine *engine, bool forward, bool registration) {
   auto &s = state(engine);
@@ -306,8 +278,9 @@ static gboolean key(IBusEngine *engine, guint symbol, guint, guint modifiers) {
                IBUS_META_MASK;
   if (v && v->selecting && !modifiers) {
     if (symbol == IBUS_KEY_Page_Down || symbol == IBUS_KEY_Page_Up ||
-        (s.list && (symbol == IBUS_KEY_space || symbol == IBUS_KEY_x))) {
-      if (s.list || symbol == IBUS_KEY_Page_Down) {
+        (s.display.visible &&
+         (symbol == IBUS_KEY_space || symbol == IBUS_KEY_x))) {
+      if (s.display.visible || symbol == IBUS_KEY_Page_Down) {
         page(engine, symbol == IBUS_KEY_space || symbol == IBUS_KEY_Page_Down,
              symbol == IBUS_KEY_space);
       }
@@ -319,10 +292,14 @@ static gboolean key(IBusEngine *engine, guint symbol, guint, guint modifiers) {
       render(engine, tgskk_session_choose(s.session, target));
       return TRUE;
     }
-    if (s.list && symbol >= IBUS_KEY_1 &&
+    if (s.display.visible && symbol >= IBUS_KEY_1 &&
         symbol < IBUS_KEY_1 + tgskk::candidatePageSize) {
-      const auto index = tgskk::candidatePageStart(v->selected, s.offset) +
-                         symbol - IBUS_KEY_1;
+      const auto offset =
+          tgskk::displayState(
+              *v, static_cast<size_t>(resources->config.inlineCandidates))
+              .offset;
+      const auto index =
+          tgskk::candidatePageStart(v->selected, offset) + symbol - IBUS_KEY_1;
       if (index < v->candidate_count) {
         render(engine, tgskk_session_select(s.session, index));
       }
@@ -336,18 +313,18 @@ static gboolean key(IBusEngine *engine, guint symbol, guint, guint modifiers) {
     resources->scheduleSave();
   }
   if (!consumed) {
-    s.forget();
-    tgskk_session_context(s.session, nullptr, nullptr, 0);
+    tgskk_session_forget_surrounding(s.session);
   }
   return consumed;
 }
 static void focusIn(IBusEngine *engine) {
   auto &s = state(engine);
   s.focused = false;
-  s.forget();
+  context(engine);
   reset(engine);
   s.focused = true;
   s.selection = false;
+  context(engine);
   auto *properties = ibus_prop_list_new();
   const auto *view = tgskk_session_view(s.session);
   ibus_prop_list_append(
@@ -361,6 +338,7 @@ static void focusIn(IBusEngine *engine) {
 }
 static void focusOut(IBusEngine *engine) {
   state(engine).focused = false;
+  context(engine);
   reset(engine);
   resources->scheduleSave();
 }
@@ -369,24 +347,21 @@ static void surrounding(IBusEngine *engine, IBusText *text, guint cursor,
   auto &s = state(engine);
   const auto count = g_utf8_strlen(text->text, -1);
   if (cursor > count || anchor > count) {
-    s.forget();
+    tgskk_session_forget_surrounding(s.session);
     s.selection = true;
     context(engine);
     return;
   }
   s.selection = cursor != anchor;
   if (s.sensitive || !s.focused || s.selection) {
-    s.forget();
+    // The text cannot be used here, so nothing is observed.
+    tgskk_session_forget_surrounding(s.session);
   } else {
     const auto *caret = g_utf8_offset_to_pointer(text->text, cursor);
-    const auto left = suffix(std::string(text->text, caret - text->text));
-    // Committing inserts at the caret, so the right side stays current.
-    s.right = linePrefix(caret);
-    if (!s.observed || s.snapshot != left) {
-      s.left = left;
-      s.snapshot = left;
-      s.observed = true;
-    }
+    const auto caretOffset = static_cast<size_t>(caret - text->text);
+    // The session decides whether this snapshot replaces a newer local commit.
+    tgskk_session_observe_surrounding(
+        s.session, std::string(text->text, caretOffset).c_str(), caret, 1);
   }
   context(engine);
 }
@@ -397,17 +372,18 @@ static void content(IBusEngine *engine, guint purpose, guint hints) {
   s.sensitive = purpose == IBUS_INPUT_PURPOSE_PASSWORD ||
                 purpose == IBUS_INPUT_PURPOSE_PIN ||
                 (hints & (IBUS_INPUT_HINT_PRIVATE | (1u << 12)));
+  context(engine);
   if (s.sensitive) {
     reset(engine);
   }
   if (wasSensitive != s.sensitive) {
-    s.forget();
+    tgskk_session_forget_surrounding(s.session);
   }
   context(engine);
 }
 static void clicked(IBusEngine *engine, guint index, guint button, guint) {
   auto &s = state(engine);
-  if (!s.focused || !s.list || !s.session || button != 1) {
+  if (!s.focused || !s.display.visible || !s.session || button != 1) {
     return;
   }
   context(engine);
@@ -415,7 +391,11 @@ static void clicked(IBusEngine *engine, guint index, guint button, guint) {
   if (!v || !v->selecting || index >= tgskk::candidatePageSize) {
     return;
   }
-  const auto target = tgskk::candidatePageStart(v->selected, s.offset) + index;
+  const auto offset =
+      tgskk::displayState(
+          *v, static_cast<size_t>(resources->config.inlineCandidates))
+          .offset;
+  const auto target = tgskk::candidatePageStart(v->selected, offset) + index;
   if (target < v->candidate_count) {
     render(engine, tgskk_session_select(s.session, target));
   }
@@ -443,7 +423,7 @@ static void tgskk_engine_class_init(TgskkEngineClass *klass) {
   engine->set_capabilities = [](IBusEngine *e, guint caps) {
     e->client_capabilities = caps;
     if (!(caps & IBUS_CAP_SURROUNDING_TEXT)) {
-      state(e).forget();
+      tgskk_session_forget_surrounding(state(e).session);
       state(e).selection = false;
       context(e);
     }
