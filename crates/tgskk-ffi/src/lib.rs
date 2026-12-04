@@ -16,6 +16,7 @@ use tgskk_core::input::{CskkDictionary, CskkKeyEvent, InputOutcome, InputSession
 mod candidates;
 mod persistence;
 mod skkserv;
+mod surrounding;
 
 const PANIC_DIAGNOSTIC: &str = "Rust panic: discard this input session";
 
@@ -68,6 +69,7 @@ struct TgskkView {
 
 struct TgskkSession {
     input: InputSession,
+    context: tgskk_frontend::Context,
     network_allowed: Rc<Cell<bool>>,
     lookup_pending: Rc<Cell<bool>>,
     defer_missing: Rc<Cell<bool>>,
@@ -79,12 +81,15 @@ struct TgskkSession {
     candidates: Vec<(CString, Option<CString>)>,
     error: CString,
     poisoned: bool,
+    #[cfg(test)]
+    published: Option<(String, String, bool)>,
 }
 
 impl TgskkSession {
     fn new(input: InputSession) -> Result<Self, String> {
         let mut session = Self {
             input,
+            context: tgskk_frontend::Context::default(),
             network_allowed: Rc::new(Cell::new(false)),
             lookup_pending: Rc::new(Cell::new(false)),
             defer_missing: Rc::new(Cell::new(false)),
@@ -106,6 +111,8 @@ impl TgskkSession {
             candidates: Vec::new(),
             error: CString::default(),
             poisoned: false,
+            #[cfg(test)]
+            published: None,
         };
         session.update(empty_outcome(None))?;
         Ok(session)
@@ -687,6 +694,14 @@ mod tests {
                 ),
             };
             result = unsafe { tgskk_session_key(session, symbol, modifiers, 0) };
+            if std::env::var("TGSKK_DEBUG_KEYS").is_ok() {
+                eprintln!(
+                    "DBG {:?} consumed={} preedit={:?}",
+                    token,
+                    unsafe { (*result).consumed },
+                    unsafe { message((*result).preedit) }
+                );
+            }
             assert!(!result.is_null(), "{}", unsafe {
                 message(tgskk_session_error(session))
             });
@@ -994,6 +1009,61 @@ mod tests {
             assert_eq!(tgskk_session_may_process(fixture.session, 97, 0), -1);
         }
     }
+
+    /// Borrowed strings must be NUL terminated even when empty: an empty
+    /// `String`'s pointer is dangling, so C reading it would fault.
+    unsafe fn assert_nul_terminated(pointer: *const c_char, logical_len: usize) {
+        assert!(!pointer.is_null());
+        assert_ne!(
+            pointer.cast::<u8>(),
+            std::ptr::NonNull::<u8>::dangling().as_ptr()
+        );
+        assert_eq!(unsafe { *pointer.add(logical_len) }, 0);
+        assert_eq!(
+            unsafe { CStr::from_ptr(pointer) }.to_bytes().len(),
+            logical_len
+        );
+    }
+
+    #[test]
+    fn view_strings_are_nul_terminated_when_empty() {
+        let fixture = Fixture::new();
+        unsafe {
+            let check = |label: &str| {
+                let view = tgskk_session_view(fixture.session);
+                assert!(!view.is_null(), "{label}");
+                assert_nul_terminated((*view).committed, 0);
+                assert_nul_terminated((*view).preedit, 0);
+                let mode = message((*view).mode_label);
+                assert_nul_terminated((*view).mode_label, mode.len());
+            };
+            check("new session");
+            keys(fixture.session, "K a n j i space");
+            tgskk_session_reset(fixture.session);
+            check("after reset");
+        }
+    }
+
+    #[test]
+    fn candidate_strings_are_nul_terminated() {
+        let fixture = Fixture::new();
+        unsafe {
+            keys(fixture.session, "K a n j i space");
+            let text = message(tgskk_candidate_text(fixture.session, 0));
+            assert_eq!(text, "漢字");
+            assert_nul_terminated(tgskk_candidate_text(fixture.session, 0), text.len());
+            let annotation = message(tgskk_candidate_annotation(fixture.session, 0));
+            assert_eq!(annotation, "文字");
+            assert_nul_terminated(
+                tgskk_candidate_annotation(fixture.session, 0),
+                annotation.len(),
+            );
+            // Out of range and missing annotation are NULL, not dangling.
+            assert!(tgskk_candidate_text(fixture.session, usize::MAX).is_null());
+            assert!(tgskk_candidate_annotation(fixture.session, usize::MAX).is_null());
+        }
+    }
+
     #[test]
     fn zenz_attachment_and_context_errors_preserve_ordinary_composition() {
         let fixture = Fixture::new();
