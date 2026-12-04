@@ -46,6 +46,8 @@ fn char_boundary_at(text: &str, count: usize) -> usize {
 /// `snapshot` is `None` until a valid host snapshot has been observed. The
 /// snapshot is the host text only; a local commit never changes it, so an
 /// unchanged snapshot arriving after a commit cannot discard that commit.
+/// `reset_to_snapshot` restores from the snapshot without consuming it, so
+/// repeated resets of unchanged host text restore the same text.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct Surrounding {
     left: String,
@@ -190,10 +192,11 @@ impl Context {
 
     /// `IBus` reset: text is committed, so the host snapshot becomes current
     /// again. Returns `Some(Disable)` when there is no permitted snapshot, in
-    /// which case the caller forgets instead.
+    /// which case the caller forgets instead. The snapshot is only read: `IBus`
+    /// does not resend unchanged text, so a second reset must still restore it.
     pub fn reset_to_snapshot(&mut self) -> Option<Publication<'static>> {
         if permission(self.access).network
-            && let Some(snapshot) = self.surrounding.snapshot.take()
+            && let Some(snapshot) = self.surrounding.snapshot.as_deref()
         {
             snapshot.clone_into(&mut self.surrounding.left);
             return None;
@@ -480,7 +483,22 @@ mod tests {
         context.commit("汽車");
         assert_eq!(context.reset_to_snapshot(), None);
         assert_eq!(context.surrounding().left(), "駅で");
-        assert_eq!(context.surrounding().snapshot(), None);
+        assert_eq!(context.surrounding().snapshot(), Some("駅で"));
+    }
+
+    #[test]
+    fn repeated_resets_restore_the_same_snapshot() {
+        let mut context = context(FOCUSED);
+        context.observe("駅で", "");
+        context.commit("汽車");
+        assert_eq!(context.reset_to_snapshot(), None);
+        // IBus does not resend unchanged surrounding text between resets.
+        assert_eq!(context.reset_to_snapshot(), None);
+        assert_eq!(context.surrounding().left(), "駅で");
+        context.observe("駅で", "");
+        context.commit("汽車");
+        assert_eq!(context.reset_to_snapshot(), None);
+        assert_eq!(context.surrounding().left(), "駅で");
     }
 
     #[test]
@@ -635,6 +653,8 @@ mod tests {
         let mut context = context(FOCUSED);
         context.observe("駅で", "");
         context.commit("汽車");
+        assert_eq!(context.reset_to_snapshot(), None);
+        assert_eq!(context.surrounding().left(), "駅で");
         assert_eq!(context.reset_to_snapshot(), None);
         assert_eq!(context.surrounding().left(), "駅で");
         let (_, publication) = context.set_access(A {
