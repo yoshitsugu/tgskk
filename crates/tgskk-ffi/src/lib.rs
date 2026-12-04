@@ -16,6 +16,9 @@ use tgskk_core::input::{CskkDictionary, CskkKeyEvent, InputOutcome, InputSession
 mod candidates;
 mod persistence;
 mod skkserv;
+mod surrounding;
+#[cfg(test)]
+mod surrounding_tests;
 
 const PANIC_DIAGNOSTIC: &str = "Rust panic: discard this input session";
 
@@ -79,6 +82,9 @@ struct TgskkSession {
     candidates: Vec<(CString, Option<CString>)>,
     error: CString,
     poisoned: bool,
+    surrounding: surrounding::Surrounding,
+    display_generation: u64,
+    display_mode: u8,
 }
 
 impl TgskkSession {
@@ -106,6 +112,9 @@ impl TgskkSession {
             candidates: Vec::new(),
             error: CString::default(),
             poisoned: false,
+            surrounding: surrounding::Surrounding::default(),
+            display_generation: 0,
+            display_mode: 0,
         };
         session.update(empty_outcome(None))?;
         Ok(session)
@@ -612,15 +621,15 @@ unsafe extern "C" fn tgskk_runtime_prepend_readonly(
 mod tests {
     use super::*;
 
-    struct Fixture {
-        directory: tempfile::TempDir,
-        user: CString,
-        runtime: *mut TgskkRuntime,
-        session: *mut TgskkSession,
+    pub(super) struct Fixture {
+        pub(super) directory: tempfile::TempDir,
+        pub(super) user: CString,
+        pub(super) runtime: *mut TgskkRuntime,
+        pub(super) session: *mut TgskkSession,
     }
 
     impl Fixture {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             let directory = tempfile::tempdir().unwrap();
             let user = CString::new(directory.path().join("user.utf8").to_str().unwrap()).unwrap();
             let mut error = ptr::null_mut();
@@ -662,7 +671,7 @@ mod tests {
         .unwrap()
     }
 
-    unsafe fn message(pointer: *const c_char) -> String {
+    pub(super) unsafe fn message(pointer: *const c_char) -> String {
         if pointer.is_null() {
             return String::new();
         }
@@ -672,7 +681,7 @@ mod tests {
             .to_owned()
     }
 
-    unsafe fn keys(session: *mut TgskkSession, sequence: &str) -> *const TgskkView {
+    pub(super) unsafe fn keys(session: *mut TgskkSession, sequence: &str) -> *const TgskkView {
         let mut result = unsafe { tgskk_session_view(session) };
         for token in sequence.split_whitespace() {
             let (symbol, modifiers) = match token {

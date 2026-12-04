@@ -113,6 +113,65 @@ uint8_t tgskk_session_set_zenz(TgskkSession *session, const TgskkZenz *zenz);
 uint8_t tgskk_session_context(TgskkSession *session, const char *left,
                               const char *right, uint8_t enabled);
 
+/* Surrounding-text helpers for the fcitx5 and IBus adapters. The session keeps
+ * the same left/right/observed mirror the adapters used to keep themselves;
+ * the truncation and adoption rules are tested in tgskk-frontend.
+ *
+ * update_surrounding feeds the caret text for the next key. left is required
+ * and cut to the last 96 characters. right may be NULL (same as "") and is cut
+ * to the first line, 32 characters. valid=0 forgets the context and ignores
+ * the strings. Returns 1 on success, 0 on a NULL/invalid left.
+ *
+ * adopt_surrounding decides whether a new caret-left snapshot replaces the
+ * local context: an unchanged snapshot never discards newer local commits, and
+ * incoming_valid=0 forgets. Returns 1 when the stored left context changed. */
+uint8_t tgskk_session_update_surrounding(TgskkSession *session,
+                                         const char *left, const char *right,
+                                         uint8_t valid);
+uint8_t tgskk_session_adopt_surrounding(TgskkSession *session,
+                                        const char *incoming_left,
+                                        uint8_t incoming_valid);
+/* Borrowed for the next surrounding call or free of this session. Never NULL
+ * for a non-NULL session; an empty context is "". */
+const char *tgskk_session_surrounding_left(const TgskkSession *session);
+const char *tgskk_session_surrounding_right(const TgskkSession *session);
+/* Roll the left context back to the last host snapshot. Mirrors the previous
+ * `s.left = s.snapshot` reset path: it discards any newer local commit so a
+ * subsequent unchanged snapshot keeps matching `observed_left`. Forgets the
+ * context entirely when no observation has been taken yet. Returns 1 when
+ * the stored left context changed. */
+uint8_t tgskk_session_rollback_surrounding(TgskkSession *session);
+/* Applies focus/sensitive/selection together with the host's AI setting and
+ * stores the result as the session's network permission. Returns 1 if the
+ * surrounding text may be sent. */
+uint8_t tgskk_session_ai_allowed(TgskkSession *session, uint8_t focused,
+                                 uint8_t sensitive, uint8_t selection,
+                                 uint8_t ai_enabled);
+
+/* Candidate display state from one call. inline_count = 0 or page_size = 0
+ * select the frontend defaults (TGSKK_DEFAULT_INLINE_CANDIDATES,
+ * TGSKK_CANDIDATE_PAGE_SIZE). selected, count and candidate_offset are
+ * absolute; list_offset is 0 unless the host shows the list. generation and
+ * mode come from the last display_mode call. */
+typedef struct TgskkDisplayState {
+  uint64_t generation;
+  size_t candidate_offset;
+  size_t selected;
+  size_t count;
+  size_t inline_count;
+  size_t page_size;
+  uint8_t mode;
+} TgskkDisplayState;
+
+TgskkDisplayState tgskk_session_display_state(const TgskkSession *session,
+                                              size_t inline_count,
+                                              size_t page_size);
+/* Record the generation and mode the host just displayed; returns the
+ * previous generation. The adapter keeps its own counter: it also guards
+ * dictionary reloads and delayed results. */
+uint64_t tgskk_session_display_mode(TgskkSession *session, uint64_t generation,
+                                    uint8_t mode);
+
 /* SKK server workers start idle. Only conversions with no local candidates
  * may wait (0..1000 ms); DNS, network and helper IPC run on the worker thread.
  * Google uses a lazily spawned --stdio helper with UTF-8; custom servers use
