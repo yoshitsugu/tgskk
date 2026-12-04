@@ -422,7 +422,12 @@ static void tgskk_engine_class_init(TgskkEngineClass *klass) {
   engine->reset = reset;
   engine->set_capabilities = [](IBusEngine *e, guint caps) {
     e->client_capabilities = caps;
-    if (!(caps & IBUS_CAP_SURROUNDING_TEXT)) {
+    // The session keeps AI off while surrounding text is unavailable and
+    // reads the flag in the context() call below, instead of being re-enabled
+    // by the permission update that follows.
+    const bool surrounding = caps & IBUS_CAP_SURROUNDING_TEXT;
+    tgskk_session_set_capability(state(e).session, surrounding);
+    if (!surrounding) {
       tgskk_session_forget_surrounding(state(e).session);
       state(e).selection = false;
       context(e);

@@ -13,7 +13,9 @@ use tgskk_frontend::{Access, DisplayState, Publication, display_state};
 use super::{TgskkSession, diagnostic, string_arg};
 
 /// Apply a publication to the session's assistance. The only place that calls
-/// `Assistance::context`; tests also record it in `published`.
+/// `Assistance::context` for surrounding state; tests also record it in
+/// `published`. The publication is remembered so a later `set_zenz` can replay
+/// it (an unchanged host text is not observed again).
 pub(super) fn apply(session: &mut TgskkSession, publication: &Publication<'_>) {
     let (left, right, enabled) = match publication {
         Publication::Enable { left, right } => (*left, *right, true),
@@ -23,10 +25,18 @@ pub(super) fn apply(session: &mut TgskkSession, publication: &Publication<'_>) {
     if let Some(assistance) = &session.assistance {
         assistance.context(left, right, enabled);
     }
+    session.publication = (left.to_owned(), right.to_owned(), enabled);
     #[cfg(test)]
     {
         session.published = Some((left.to_owned(), right.to_owned(), enabled));
     }
+}
+
+/// Store the host surrounding-text capability. The flag is not a session
+/// operation: it changes nothing until the adapter's following
+/// `tgskk_session_set_permission` reads it.
+fn set_capability(session: &mut TgskkSession, available: bool) {
+    session.capability.set(available);
 }
 
 /// Run a fallible session operation with the usual NULL/poisoned/panic rules.
@@ -117,7 +127,9 @@ unsafe extern "C" fn tgskk_session_forget_surrounding(session: *mut TgskkSession
 }
 
 /// Store the host focus/sensitivity/selection and AI setting. `network` is
-/// saved as the SKK server permission; the AI permission is returned.
+/// saved as the SKK server permission; the AI permission is returned. AI is
+/// also denied while `tgskk_session_set_capability` reports no surrounding
+/// text; the network (SKK server) permission ignores the capability.
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_set_permission(
     session: *mut TgskkSession,
@@ -137,7 +149,7 @@ unsafe extern "C" fn tgskk_session_set_permission(
             focused: focused != 0,
             sensitive: sensitive != 0,
             selection: selection != 0,
-            ai_enabled: ai_enabled != 0,
+            ai_enabled: ai_enabled != 0 && session.capability.get(),
         };
         let (permission, publication) = session.context.set_access(access);
         // Copying the text ends the borrow of the context so the session's
@@ -152,6 +164,21 @@ unsafe extern "C" fn tgskk_session_set_permission(
     } else {
         session.poisoned = true;
         -1
+    }
+}
+
+/// Record whether the host supports surrounding text (`IBus`
+/// `IBUS_CAP_SURROUNDING_TEXT`); starts true. While false, AI is disabled by
+/// `tgskk_session_set_permission` and the adapter forgets the text. Only the
+/// capability is stored here, so the adapter's following `set_permission`
+/// publishes the resulting state, exactly like the previous `context()` call.
+#[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_session_set_capability(session: *mut TgskkSession, available: u8) -> u8 {
+    unsafe {
+        session_op(session, |session| {
+            set_capability(session, available != 0);
+            Ok(())
+        })
     }
 }
 

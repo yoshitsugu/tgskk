@@ -73,6 +73,9 @@ struct TgskkSession {
     network_allowed: Rc<Cell<bool>>,
     lookup_pending: Rc<Cell<bool>>,
     defer_missing: Rc<Cell<bool>>,
+    /// Whether the host reported surrounding-text support. Starts true so the
+    /// adapters that do not set a capability keep the previous behaviour.
+    capability: Rc<Cell<bool>>,
     assistance: Option<Assistance>,
     view: TgskkView,
     committed: CString,
@@ -81,6 +84,10 @@ struct TgskkSession {
     candidates: Vec<(CString, Option<CString>)>,
     error: CString,
     poisoned: bool,
+    /// Last text, right text and enabled flag handed to the assistance. Kept
+    /// on every build so a new assistance (`set_zenz`) can be brought up to the
+    /// surrounding state instead of waiting for the next host change.
+    publication: (String, String, bool),
     #[cfg(test)]
     published: Option<(String, String, bool)>,
 }
@@ -93,6 +100,7 @@ impl TgskkSession {
             network_allowed: Rc::new(Cell::new(false)),
             lookup_pending: Rc::new(Cell::new(false)),
             defer_missing: Rc::new(Cell::new(false)),
+            capability: Rc::new(Cell::new(true)),
             assistance: None,
             view: TgskkView {
                 consumed: 0,
@@ -111,6 +119,7 @@ impl TgskkSession {
             candidates: Vec::new(),
             error: CString::default(),
             poisoned: false,
+            publication: (String::new(), String::new(), false),
             #[cfg(test)]
             published: None,
         };
@@ -254,6 +263,12 @@ unsafe extern "C" fn tgskk_session_set_zenz(
         session.input.set_conversion_provider(None);
         if let Some(zenz) = unsafe { zenz.as_ref() } {
             session.assistance = Some(Assistance::attach(&mut session.input, zenz.worker.clone()));
+            // Attach before the host text changes again: an unchanged
+            // surrounding text is not resent, so replay the last publication.
+            let (left, right, enabled) = &session.publication;
+            if let Some(assistance) = &session.assistance {
+                assistance.context(left, right, *enabled);
+            }
         }
     }));
     if result.is_err() {
@@ -694,6 +709,10 @@ mod tests {
                 ),
             };
             result = unsafe { tgskk_session_key(session, symbol, modifiers, 0) };
+            // Checked before the debug block below dereferences the view.
+            assert!(!result.is_null(), "{}", unsafe {
+                message(tgskk_session_error(session))
+            });
             if std::env::var("TGSKK_DEBUG_KEYS").is_ok() {
                 eprintln!(
                     "DBG {:?} consumed={} preedit={:?}",
@@ -702,9 +721,6 @@ mod tests {
                     unsafe { message((*result).preedit) }
                 );
             }
-            assert!(!result.is_null(), "{}", unsafe {
-                message(tgskk_session_error(session))
-            });
         }
         result
     }

@@ -143,10 +143,18 @@ uint8_t tgskk_session_reset_to_snapshot(TgskkSession *session);
 uint8_t tgskk_session_forget_surrounding(TgskkSession *session);
 /* Set the host focus/sensitivity/selection and AI setting. network (SKK
  * server) permission is saved; the return value is the AI permission:
- * 1 allowed, 0 not allowed, -1 NULL or poisoned session. */
+ * 1 allowed, 0 not allowed, -1 NULL or poisoned session. AI is also denied
+ * while set_capability reports no surrounding text; the network permission
+ * is not. */
 int8_t tgskk_session_set_permission(TgskkSession *session, uint8_t focused,
                                     uint8_t sensitive, uint8_t selection,
                                     uint8_t ai_enabled);
+/* Whether the host supports surrounding text (IBus
+ * IBUS_CAP_SURROUNDING_TEXT); starts 1. While 0, set_permission denies AI and
+ * the adapter forgets the text. Returns 1, or 0 for a NULL or poisoned
+ * session (the flag is unchanged). The next set_permission publishes the
+ * resulting state, so call it after this one like any other context update. */
+uint8_t tgskk_session_set_capability(TgskkSession *session, uint8_t available);
 
 /* SKK server workers start idle. Only conversions with no local candidates
  * may wait (0..1000 ms); DNS, network and helper IPC run on the worker thread.
