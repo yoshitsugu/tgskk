@@ -26,6 +26,15 @@ pub struct TgskkModeColors {
     border: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct TgskkDisplayState {
+    pub visible: u8,
+    pub offset: usize,
+    pub cursor: usize,
+    pub page_start: usize,
+}
+
 fn kind_code(kind: CandidateMoveKind) -> u8 {
     match kind {
         CandidateMoveKind::Stay => 0,

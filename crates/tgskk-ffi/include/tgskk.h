@@ -113,6 +113,51 @@ uint8_t tgskk_session_set_zenz(TgskkSession *session, const TgskkZenz *zenz);
 uint8_t tgskk_session_context(TgskkSession *session, const char *left,
                               const char *right, uint8_t enabled);
 
+/* Surrounding text owned by Rust for adapters that do not re-read it per key.
+ * These four operations are the whole surrounding-text interface: no borrowed
+ * string is returned, so no pointer lifetime or NUL terminator crosses this
+ * boundary. Adapters report what the host gave them; Rust decides whether a
+ * host snapshot replaces a newer local commit, when a commit is appended,
+ * truncation (96 chars left, 32 chars right up to the first line break) and
+ * when the AI context is enabled or disabled.
+ *
+ * Do not mix these with tgskk_session_context on the same session: that raw
+ * call is for adapters (Windows) that read the surrounding text themselves on
+ * every key and is not aware of this state.
+ *
+ * Every function returns 1 on success and 0 for a NULL or poisoned session or
+ * a NULL / invalid UTF-8 string, which leaves the state unchanged and stores
+ * the reason for session_error. Call only from the session's creating thread.
+ */
+/* left is the text before the caret without truncation, right the text after.
+ * With valid=0 the host has no surrounding text and left/right must be NULL. */
+uint8_t tgskk_session_observe_surrounding(TgskkSession *session,
+                                          const char *left, const char *right,
+                                          uint8_t valid);
+/* Append committed text left of the caret. Ignored in sensitive fields. */
+uint8_t tgskk_session_commit_surrounding(TgskkSession *session,
+                                         const char *text);
+/* IBus reset: restore the host snapshot, or forget when not permitted. */
+uint8_t tgskk_session_reset_to_snapshot(TgskkSession *session);
+/* Drop the surrounding state and disable AI context. */
+uint8_t tgskk_session_forget_surrounding(TgskkSession *session);
+/* Set the host focus/sensitivity/selection and AI setting. network (SKK
+ * server) permission is saved; the return value is the AI permission:
+ * 1 allowed, 0 not allowed, -1 NULL or poisoned session. AI is also denied
+ * while set_capability reports no surrounding text; the network permission
+ * is not. */
+int8_t tgskk_session_set_permission(TgskkSession *session, uint8_t focused,
+                                    uint8_t sensitive, uint8_t selection,
+                                    uint8_t ai_enabled);
+/* Whether the host supports surrounding text (IBus
+ * IBUS_CAP_SURROUNDING_TEXT); starts 0. While 0, set_permission denies AI and
+ * the adapter forgets the text. Adapters report it before the permission and
+ * again when they rebuild a session they freed. Returns 1, or 0 for a NULL or
+ * poisoned session (the flag is unchanged). The next set_permission publishes
+ * the resulting state, so call it after this one like any other context update.
+ */
+uint8_t tgskk_session_set_capability(TgskkSession *session, uint8_t available);
+
 /* SKK server workers start idle. Only conversions with no local candidates
  * may wait (0..1000 ms); DNS, network and helper IPC run on the worker thread.
  * Google uses a lazily spawned --stdio helper with UTF-8; custom servers use
@@ -196,6 +241,21 @@ TgskkCandidateMove tgskk_candidate_page_move(size_t count, size_t selected,
                                              uint8_t register_at_end,
                                              size_t page_size);
 size_t tgskk_candidate_step(size_t count, size_t selected, uint8_t forward);
+
+/* Where the candidate list is shown. visible: the list replaces inline
+ * candidates; offset: first candidate index in the list; cursor: selected
+ * relative to offset; page_start: first candidate of the page. inline_count=0
+ * is a valid setting (the list starts at the first candidate), not "unset".
+ * No handle is involved; any thread may call. */
+typedef struct TgskkDisplayState {
+  uint8_t visible;
+  size_t offset;
+  size_t cursor;
+  size_t page_start;
+} TgskkDisplayState;
+TgskkDisplayState tgskk_display_state(uint8_t selecting, size_t count,
+                                      size_t selected, size_t inline_count,
+                                      size_t page_size);
 
 /* Colors for the label bytes [label, label + length); the label needs no NUL
  * terminator, is compared as-is and need not be UTF-8. NULL selects the

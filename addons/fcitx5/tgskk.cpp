@@ -131,18 +131,10 @@ class TgskkState : public InputContextProperty {
 public:
   Session session{nullptr, tgskk_session_free};
   uint64_t generation = 0;
+  // Saved from the last render so keyEvent can map a list cursor back to an
+  // absolute candidate index; it is not recomputed there.
   size_t candidateOffset = 0;
-  std::string left;
-  std::string right;
-  std::string observedLeft;
-  bool observed = false;
   bool sensitive = false;
-  void forgetContext() {
-    left.clear();
-    right.clear();
-    observedLeft.clear();
-    observed = false;
-  }
 };
 
 class TgskkEngine;
@@ -268,8 +260,7 @@ public:
     }
     render(ic, view);
     if (view && !view->consumed) {
-      state->forgetContext();
-      tgskk_session_context(session, nullptr, nullptr, 0);
+      tgskk_session_forget_surrounding(session);
       tgskk_session_network_allowed(session, 0);
     }
   }
@@ -390,54 +381,38 @@ private:
     render(ic, view);
   }
 
-  static std::string suffix(const std::string &text) {
-    const auto length = utf8::length(text);
-    return length > 96
-               ? text.substr(utf8::ncharByteLength(text.begin(), length - 96))
-               : text;
-  }
-
-  static std::string linePrefix(const std::string &text) {
-    const auto line = text.substr(0, text.find_first_of("\r\n"));
-    const auto length = utf8::length(line);
-    return length > 32 ? line.substr(0, utf8::ncharByteLength(line.begin(), 32))
-                       : line;
-  }
-
   void updateContext(InputContext *ic) {
     auto *state = ic->propertyFor(&factory_);
+    auto *session = state->session.get();
     const auto &surrounding = ic->surroundingText();
     const auto caps = ic->capabilityFlags();
+    // The session starts without the surrounding-text capability so a host
+    // that cannot report the caret keeps AI off. fcitx5 has no dedicated
+    // capability bit, so the supported state is reported on every context
+    // update; the AI permission still needs valid, permitted text below.
+    tgskk_session_set_capability(session, 1);
     state->sensitive = caps.testAny(CapabilityFlag::PasswordOrSensitive) ||
                        caps.test(CapabilityFlag::Disable);
     const bool selection =
         surrounding.isValid() && surrounding.cursor() != surrounding.anchor();
-    const bool allowed = !state->sensitive && !selection && ic->hasFocus();
-    tgskk_session_network_allowed(state->session.get(), allowed);
-    if (!allowed || !*config_.zenzEnabled) {
-      state->forgetContext();
-      tgskk_session_context(state->session.get(), nullptr, nullptr, 0);
-      return;
-    }
-    if (!surrounding.isValid() && state->observed) {
-      state->forgetContext();
-    }
     if (surrounding.isValid()) {
       const auto caret = utf8::ncharByteLength(surrounding.text().begin(),
                                                surrounding.cursor());
-      const auto left = suffix(surrounding.text().substr(0, caret));
+      const auto left = surrounding.text().substr(0, caret);
       // Committing inserts at the caret, so the right side stays current.
-      state->right = linePrefix(surrounding.text().substr(caret));
-      // Applications may acknowledge commitString after subsequent keys arrive.
-      // An unchanged snapshot must not discard our newer local commits.
-      if (!state->observed || state->observedLeft != left) {
-        state->left = left;
-        state->observedLeft = left;
-        state->observed = true;
-      }
+      const auto right = surrounding.text().substr(caret);
+      // Applications may acknowledge commitString after subsequent keys
+      // arrive; the session keeps a newer local commit over an unchanged
+      // snapshot.
+      tgskk_session_observe_surrounding(session, left.c_str(), right.c_str(),
+                                        1);
+    } else {
+      tgskk_session_observe_surrounding(session, nullptr, nullptr, 0);
     }
-    tgskk_session_context(state->session.get(), state->left.c_str(),
-                          state->right.c_str(), 1);
+    // The session decides the network and AI permission and whether to keep
+    // the newer local commit; the adapter only reports what the host said.
+    tgskk_session_set_permission(session, ic->hasFocus(), state->sensitive,
+                                 selection, *config_.zenzEnabled);
   }
 
   void configure(const TgskkConfig &next, bool persist) {
@@ -526,7 +501,9 @@ private:
       }
       instance_->inputContextManager().foreach ([this](InputContext *ic) {
         auto *state = ic->propertyFor(&factory_);
-        state->forgetContext();
+        if (state->session) {
+          tgskk_session_forget_surrounding(state->session.get());
+        }
         if (state->session &&
             !tgskk_session_set_zenz(state->session.get(), zenz_.get())) {
           failed(ic);
@@ -567,7 +544,9 @@ private:
   void clear(InputContext *ic) {
     auto *state = ic->propertyFor(&factory_);
     state->generation = ++generation_;
-    state->forgetContext();
+    if (state->session) {
+      tgskk_session_forget_surrounding(state->session.get());
+    }
     if (state->session && !tgskk_session_reset(state->session.get())) {
       failed(ic);
       return;
@@ -604,15 +583,15 @@ private:
     auto &panel = ic->inputPanel();
     panel.reset();
     if (commit && *view->committed) {
-      if (!state->sensitive) {
-        state->left = suffix(state->left + view->committed);
-      }
+      // Sensitive fields are handled inside the session.
+      tgskk_session_commit_surrounding(state->session.get(), view->committed);
       ic->commitString(view->committed);
     }
     const auto inlineCount = static_cast<size_t>(*config_.inlineCandidates);
-    const bool showCandidates = view->selecting && view->candidate_count &&
-                                view->selected >= inlineCount;
-    state->candidateOffset = showCandidates ? inlineCount : 0;
+    const auto display =
+        tgskk::displayState(*view, inlineCount, selectionKeys_.size());
+    const bool showCandidates = display.visible;
+    state->candidateOffset = display.offset;
     if (*config_.zenzEnabled && !state->sensitive && showCandidates) {
       if (view->zenz_applied) {
         panel.setAuxUp(Text("AI-ranked", TextFormatFlag::Italic));
@@ -641,9 +620,9 @@ private:
             tgskk_candidate_text(state->session.get(), i),
             tgskk_candidate_annotation(state->session.get(), i));
       }
-      const auto cursor = view->selected - state->candidateOffset;
-      list->setPage(static_cast<int>(cursor / selectionKeys_.size()));
-      list->setGlobalCursorIndex(static_cast<int>(cursor));
+      list->setPage(static_cast<int>((display.page_start - display.offset) /
+                                     selectionKeys_.size()));
+      list->setGlobalCursorIndex(static_cast<int>(display.cursor));
       panel.setCandidateList(std::move(list));
     }
     ic->updatePreedit();

@@ -44,4 +44,14 @@ inline std::size_t candidateStep(std::size_t count, std::size_t selected,
                                  bool forward) {
   return tgskk_candidate_step(count, selected, forward ? 1 : 0);
 }
+
+// Candidate offset, cursor and page start for the current view. inlineCount=0
+// shows the list from the first candidate; it is a valid setting, not a
+// sentinel.
+inline TgskkDisplayState
+displayState(const TgskkView &view, std::size_t inlineCount,
+             std::size_t pageSize = candidatePageSize) {
+  return tgskk_display_state(view.selecting, view.candidate_count,
+                             view.selected, inlineCount, pageSize);
+}
 } // namespace tgskk
