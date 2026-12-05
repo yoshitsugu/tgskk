@@ -312,6 +312,9 @@ int main() {
     tgskk_ibus::resources = std::make_unique<tgskk_ibus::Resources>(config);
     auto *engine = make("/test/model");
     klass = IBUS_ENGINE_GET_CLASS(engine);
+    // Real clients notify surrounding-text support before focusing.
+    klass->set_capabilities(engine, engine->client_capabilities |
+                                        IBUS_CAP_SURROUNDING_TEXT);
     klass->focus_in(engine);
     const auto deadline = g_get_monotonic_time() + 5000000;
     bool applied = false;
