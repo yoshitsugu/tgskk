@@ -393,9 +393,14 @@ private:
     tgskk_session_set_capability(session, 1);
     state->sensitive = caps.testAny(CapabilityFlag::PasswordOrSensitive) ||
                        caps.test(CapabilityFlag::Disable);
+    // Applications can report a caret past the end of the text. Compare
+    // characters with characters; such text is treated as not observed.
+    const bool observed =
+        surrounding.isValid() &&
+        surrounding.cursor() <= utf8::length(surrounding.text());
     const bool selection =
-        surrounding.isValid() && surrounding.cursor() != surrounding.anchor();
-    if (surrounding.isValid()) {
+        observed && surrounding.cursor() != surrounding.anchor();
+    if (observed) {
       const auto caret = utf8::ncharByteLength(surrounding.text().begin(),
                                                surrounding.cursor());
       const auto left = surrounding.text().substr(0, caret);

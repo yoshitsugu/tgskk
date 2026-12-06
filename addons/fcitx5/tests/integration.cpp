@@ -788,6 +788,12 @@ void verifyZenz(Instance &instance) {
   FCITX_ASSERT(currentKisha() == "▼記者");
   context.reset();
 
+  // A caret past the end of the text means the context is not observed, so
+  // the AI must not rank with it.
+  context.surroundingText().setText("駅で", 99, 99);
+  FCITX_ASSERT(currentKisha() == "▼記者");
+  context.reset();
+
   context.setCapabilityFlags(
       CapabilityFlags{CapabilityFlag::Preedit, CapabilityFlag::Sensitive});
   sequence(context, "E k i d e space Return");
