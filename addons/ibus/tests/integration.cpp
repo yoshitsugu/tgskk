@@ -345,6 +345,31 @@ int main() {
         text(capture.latest("UpdatePreeditText", "/test/model"));
     g_assert_cmpstr(privateText->text, ==, "▼記者");
     g_object_unref(privateText);
+    {
+      // A new engine whose client never notified surrounding-text support
+      // keeps AI off, so the host's text must not rerank the candidates.
+      auto *nocap = make("/test/nocap");
+      auto *nocapClass = IBUS_ENGINE_GET_CLASS(nocap);
+      nocapClass->focus_in(nocap);
+      auto *left = ibus_text_new_from_string("駅で");
+      g_object_ref_sink(left);
+      nocapClass->set_surrounding_text(nocap, left, 2, 2);
+      g_object_unref(left);
+      for (const char *p = "Kisha"; *p; ++p) {
+        key(nocap, *p);
+        g_usleep(30000);
+      }
+      // Leave time for a ranking result that must not arrive.
+      g_usleep(300000);
+      key(nocap, IBUS_KEY_space);
+      g_usleep(300000);
+      flush();
+      auto *unranked = text(capture.latest("UpdatePreeditText", "/test/nocap"));
+      g_assert_cmpstr(unranked->text, ==, "▼記者");
+      g_object_unref(unranked);
+      ibus_object_destroy(IBUS_OBJECT(nocap));
+      g_object_unref(nocap);
+    }
     ibus_object_destroy(IBUS_OBJECT(engine));
     g_object_unref(engine);
     tgskk_ibus::resources.reset();
