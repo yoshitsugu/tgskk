@@ -583,8 +583,11 @@ private:
     auto &panel = ic->inputPanel();
     panel.reset();
     if (commit && *view->committed) {
-      // Sensitive fields are handled inside the session.
-      tgskk_session_commit_surrounding(state->session.get(), view->committed);
+      // The left context is only consumed by Zenz ranking, so skip it when AI
+      // is off. Sensitive fields are handled inside the session.
+      if (*config_.zenzEnabled) {
+        tgskk_session_commit_surrounding(state->session.get(), view->committed);
+      }
       ic->commitString(view->committed);
     }
     const auto inlineCount = static_cast<size_t>(*config_.inlineCandidates);
