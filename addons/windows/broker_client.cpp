@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "broker_client.h"
+#include "broker_codec.h"
+#include "broker_rendezvous.h"
 #include <limits>
 #include <thread>
 #include <utility>
@@ -20,7 +22,7 @@ std::unique_ptr<Connection> Connection::connect(const Config &config) {
   std::vector<uint8_t> body;
   if (!rendezvous.read(body, monotonicMillis() + 100))
     return nullptr;
-  Reader reader(body);
+  RendezvousReader reader(body);
   const auto dedicated = wide(reader.string());
   reader.end();
   if (!dedicated.starts_with(name + L"-c-") || dedicated.size() > 256)
@@ -30,7 +32,7 @@ std::unique_ptr<Connection> Connection::connect(const Config &config) {
   const auto nonce = std::stoull(dedicated.substr(delimiter + 3), &parsed);
   if (parsed != dedicated.size() - delimiter - 3)
     throw std::runtime_error("Invalid pipe nonce");
-  Writer ack;
+  RendezvousWriter ack;
   ack.u64(nonce);
   if (!rendezvous.write(ack.data, monotonicMillis() + 100))
     return nullptr;
@@ -63,12 +65,14 @@ const Snapshot &Connection::perform(Op op, uint32_t argument,
   q.generation = current.generation;
   std::vector<uint8_t> body;
   const auto begin = monotonicMillis();
-  if (!channel.write(encode(q), q.deadline) || !channel.read(body, q.deadline))
+  const auto frame = encodeBrokerRequest(q);
+  if (!channel.write(frame.bytes(), q.deadline) ||
+      !channel.read(body, q.deadline))
     throw std::runtime_error(
         "Broker request timed out or disconnected (operation " +
         std::to_string(static_cast<uint32_t>(op)) + ", " +
         std::to_string(monotonicMillis() - begin) + " ms)");
-  auto reply = snapshot(body, inlineCandidates);
+  auto reply = decodeBrokerSnapshot(body, inlineCandidates);
   if (reply.sequence != sequence ||
       (current.epoch && current.epoch != reply.epoch))
     throw std::runtime_error("Stale broker response");

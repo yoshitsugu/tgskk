@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 #include <windows.h>
@@ -57,7 +58,7 @@ public:
   explicit Channel(Handle);
   HANDLE handle() const { return pipe.value; }
   bool read(std::vector<uint8_t> &, uint64_t deadline);
-  bool write(const std::vector<uint8_t> &, uint64_t deadline);
+  bool write(std::span<const uint8_t>, uint64_t deadline);
 
 private:
   bool transfer(void *, DWORD, bool, uint64_t);

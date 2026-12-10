@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "broker_server_codec.h"
+#include "broker_codec.h"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
