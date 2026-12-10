@@ -251,18 +251,22 @@ public:
       event.filterAndAccept();
       return;
     }
-    uint32_t symbol = event.rawKey().sym();
-    uint32_t modifiers =
+    const auto symbol = event.rawKey().sym();
+    const auto modifiers =
         static_cast<uint32_t>(event.rawKey().states() & KeyState::SimpleMask);
     view = tgskk_session_key(session, symbol, modifiers, 0);
-    if (!view || view->consumed) {
+    const bool forwarded = view && !view->consumed;
+    if (!forwarded) {
       event.filterAndAccept();
     }
     render(ic, view);
-    if (view && !view->consumed) {
-      tgskk_session_forget_surrounding(session);
-      tgskk_session_network_allowed(session, 0);
+    if (!forwarded) {
+      return;
     }
+    if (symbol != FcitxKey_Shift_L && symbol != FcitxKey_Shift_R) {
+      tgskk_session_forget_surrounding(session);
+    }
+    tgskk_session_network_allowed(session, 0);
   }
 
   void activate(const InputMethodEntry &, InputContextEvent &event) override {
