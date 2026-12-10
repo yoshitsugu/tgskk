@@ -1,3 +1,4 @@
+#include "../broker_codec.h"
 #include "tgskk.h"
 #include <cstdio>
 #include <cstdlib>
@@ -8,6 +9,16 @@ static void require(bool value, const char *message) {
     std::fprintf(stderr, "%s\n", message);
     std::exit(1);
   }
+}
+static tgskk::windows::Snapshot brokerSnapshot(TgskkSession *session,
+                                               tgskk::windows::Op operation) {
+  TgskkBrokerSnapshot view{};
+  std::array<TgskkBrokerCandidate, tgskk::candidatePageSize> slots{};
+  const auto *error = tgskk_broker_snapshot_view(
+      session, 9, 1, static_cast<uint32_t>(operation), 4, &view, slots.data(),
+      slots.size());
+  require(!error, error);
+  return tgskk::windows::copyBrokerSnapshot(view);
 }
 int main(int argc, char **argv) {
   require(argc == 2, "Usage: core-test dictionary");
@@ -30,8 +41,22 @@ int main(int argc, char **argv) {
   require(view && view->candidate_count > 0, "no conversion candidates");
   require(std::string(tgskk_candidate_text(session, 0)) == "漢字",
           "wrong first candidate");
+  const auto selecting = brokerSnapshot(session, tgskk::windows::Op::Status);
+  require(selecting.sequence == 9 && selecting.epoch == 1 &&
+              (selecting.flags & 4) && !selecting.candidates.empty() &&
+              selecting.candidates.front().text == "漢字",
+          "passive broker snapshot lost the current candidate page");
   view = tgskk_session_key(session, 0xff0d, 0, 0);
   require(view && std::string(view->committed) == "漢字", "wrong commit");
+  const auto active = brokerSnapshot(session, tgskk::windows::Op::Key);
+  require(active.committed == "漢字" && (active.flags & 1),
+          "broker snapshot lost the current action");
+  for (auto operation :
+       {tgskk::windows::Op::Status, tgskk::windows::Op::Flush}) {
+    const auto passive = brokerSnapshot(session, operation);
+    require(passive.committed.empty() && !(passive.flags & 3),
+            "passive broker snapshot replayed a prior action");
+  }
   view = tgskk_session_reset(session);
   require(view && std::string(view->preedit).empty(),
           "reset retained composition");

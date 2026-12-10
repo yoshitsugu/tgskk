@@ -28,6 +28,8 @@ inline TgskkBrokerBytes brokerBytes(std::string_view text) {
 }
 
 inline std::string brokerText(TgskkBrokerBytes text) {
+  if (text.size == 0)
+    return {};
   return std::string(reinterpret_cast<const char *>(text.data), text.size);
 }
 
@@ -92,14 +94,7 @@ inline std::vector<uint8_t> encodeBrokerSnapshot(const Snapshot &snapshot) {
   return {body.begin(), body.end()};
 }
 
-inline Snapshot decodeBrokerSnapshot(std::span<const uint8_t> body,
-                                     uint32_t inlineCandidates = 4) {
-  TgskkBrokerSnapshot view{};
-  std::array<TgskkBrokerCandidate, tgskk::candidatePageSize> candidates{};
-  if (const char *error = tgskk_broker_decode_snapshot(
-          {body.data(), body.size()}, inlineCandidates, &view,
-          candidates.data(), candidates.size()))
-    throw std::runtime_error(error);
+inline Snapshot copyBrokerSnapshot(const TgskkBrokerSnapshot &view) {
   Snapshot snapshot{view.sequence,
                     view.epoch,
                     view.generation,
@@ -120,10 +115,19 @@ inline Snapshot decodeBrokerSnapshot(std::span<const uint8_t> body,
                     view.failed != 0};
   std::ranges::copy(view.eligibility, snapshot.eligibility.begin());
   snapshot.candidates.reserve(view.candidate_count);
-  for (const auto &candidate :
-       std::span(candidates).first(view.candidate_count))
+  for (const auto &candidate : std::span(view.candidates, view.candidate_count))
     snapshot.candidates.push_back(
         {brokerText(candidate.text), brokerText(candidate.annotation)});
   return snapshot;
+}
+inline Snapshot decodeBrokerSnapshot(std::span<const uint8_t> body,
+                                     uint32_t inlineCandidates = 4) {
+  TgskkBrokerSnapshot view{};
+  std::array<TgskkBrokerCandidate, tgskk::candidatePageSize> candidates{};
+  if (const char *error = tgskk_broker_decode_snapshot(
+          {body.data(), body.size()}, inlineCandidates, &view,
+          candidates.data(), candidates.size()))
+    throw std::runtime_error(error);
+  return copyBrokerSnapshot(view);
 }
 } // namespace tgskk::windows

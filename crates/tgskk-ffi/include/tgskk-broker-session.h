@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "tgskk.h"
+#include "tgskk-broker-protocol.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -10,11 +11,6 @@ typedef struct {
   uint32_t modifiers;
   uint8_t network;
 } TgskkBrokerKeyPolicy;
-
-typedef struct {
-  uint64_t generation;
-  uint8_t pending;
-} TgskkBrokerSessionStatus;
 
 /* These operations use the same owner thread and borrowed views as tgskk.h.
  * Both timestamps come from the broker clock: policy before dispatch and
@@ -36,8 +32,21 @@ uint8_t tgskk_broker_select(TgskkSession *session, uint64_t generation,
 /* set_mode is false for a reset. The broker validates the mode before entry. */
 const TgskkView *tgskk_broker_reset_or_set_mode(TgskkSession *session,
                                                 uint8_t set_mode, uint8_t mode);
-TgskkBrokerSessionStatus
-tgskk_broker_session_status(const TgskkSession *session);
+/* The text fields borrow the current view of session. Candidate records use
+ * the caller's slots. The diagnostic is static on failure. */
+const char *tgskk_broker_snapshot_view(const TgskkSession *session,
+                                       uint64_t sequence, uint64_t epoch,
+                                       uint32_t op, uint32_t inline_candidates,
+                                       TgskkBrokerSnapshot *out,
+                                       TgskkBrokerCandidate *slots,
+                                       size_t capacity);
+
+/* The broker initializes all 32 eligibility bytes to zero before filling. */
+uint8_t tgskk_broker_fill_eligibility(TgskkSession *session, uint8_t bits[32]);
+uint8_t tgskk_broker_is_eligible(uint32_t mode, const uint8_t bits[32],
+                                 uint32_t symbol, uint32_t modifiers);
+uint8_t tgskk_broker_is_ascii_passthrough(uint32_t mode, uint32_t symbol,
+                                          uint32_t modifiers);
 
 #ifdef __cplusplus
 }

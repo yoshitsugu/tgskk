@@ -1,9 +1,13 @@
 use std::{ffi::c_char, mem::ManuallyDrop, panic::catch_unwind, ptr, slice, str};
 
+use tgskk_core::input::InputMode;
 use tgskk_frontend::{
     CANDIDATE_PAGE_SIZE,
-    broker_protocol::{Candidate, Error, Request, Snapshot},
+    broker_protocol::{Candidate, Error, Op, Request, Snapshot},
+    candidate_page_start,
 };
+
+use super::TgskkSession;
 
 #[repr(C)]
 struct Bytes {
@@ -27,12 +31,18 @@ impl Bytes {
     }
 }
 
+impl From<&[u8]> for Bytes {
+    fn from(bytes: &[u8]) -> Self {
+        Self {
+            data: bytes.as_ptr(),
+            size: bytes.len(),
+        }
+    }
+}
+
 impl From<&str> for Bytes {
     fn from(text: &str) -> Self {
-        Self {
-            data: text.as_ptr(),
-            size: text.len(),
-        }
+        text.as_bytes().into()
     }
 }
 
@@ -300,4 +310,98 @@ unsafe extern "C" fn tgskk_broker_free_frame(frame: Frame) {
     if !frame.data.is_null() {
         drop(unsafe { Vec::from_raw_parts(frame.data.cast_mut(), frame.size, frame.capacity) });
     }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_broker_snapshot_view(
+    session: *const TgskkSession,
+    sequence: u64,
+    epoch: u64,
+    op: u32,
+    inline_candidates: u32,
+    out: *mut SnapshotView,
+    slots: *mut CandidateView,
+    capacity: usize,
+) -> *const c_char {
+    let (Some(session), Ok(op)) = (
+        unsafe { session.as_ref() }.filter(|session| !session.poisoned),
+        Op::try_from(op),
+    ) else {
+        return c"Invalid broker input session or operation".as_ptr();
+    };
+    let view = &session.view;
+    if view.candidate_count > 1_000_000 {
+        return c"Candidate count limit".as_ptr();
+    }
+    let start = candidate_page_start(
+        view.selected,
+        inline_candidates as usize,
+        CANDIDATE_PAGE_SIZE,
+    );
+    let (Ok(selected), Ok(total), Ok(page_start)) = (
+        u32::try_from(view.selected),
+        u32::try_from(view.candidate_count),
+        u32::try_from(start),
+    ) else {
+        return c"Invalid broker candidate page".as_ptr();
+    };
+    let Some(remainder) = session.candidates.get(start..) else {
+        return c"Invalid broker candidate page".as_ptr();
+    };
+    let count = remainder.len().min(CANDIDATE_PAGE_SIZE);
+    if out.is_null() || count > capacity || (count != 0 && slots.is_null()) {
+        return c"Insufficient broker view output".as_ptr();
+    }
+    for (index, (text, annotation)) in remainder[..count].iter().enumerate() {
+        unsafe {
+            slots.add(index).write(CandidateView {
+                text: text.as_bytes().into(),
+                annotation: annotation
+                    .as_ref()
+                    .map_or(&[][..], |value| value.as_bytes())
+                    .into(),
+            });
+        }
+    }
+    let action = op.is_action();
+    let flags = u32::from(action && view.consumed != 0)
+        | (u32::from(action && view.mode_changed != 0) << 1)
+        | (u32::from(view.selecting != 0) << 2)
+        | (u32::from(view.zenz_applied != 0) << 3)
+        | (u32::from(session.broker.pending()) << 4);
+    let mode = match session.input.input_mode() {
+        InputMode::Hiragana => 0,
+        InputMode::Katakana => 1,
+        InputMode::HankakuKatakana => 2,
+        InputMode::Zenkaku => 3,
+        InputMode::Ascii => 4,
+    };
+    unsafe {
+        out.write(SnapshotView {
+            sequence,
+            epoch,
+            generation: session.broker.generation(),
+            processed_keys: 0,
+            failed: 0,
+            flags,
+            selected,
+            count: total,
+            start: page_start,
+            mode,
+            ai: 3,
+            persistence: 0,
+            committed: if action {
+                session.committed.as_bytes().into()
+            } else {
+                "".into()
+            },
+            preedit: session.preedit.as_bytes().into(),
+            label: session.label.as_bytes().into(),
+            error: "".into(),
+            eligibility: [0; 32],
+            candidates: slots,
+            candidate_count: count,
+        });
+    }
+    ptr::null()
 }
