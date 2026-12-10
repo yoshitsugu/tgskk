@@ -13,6 +13,8 @@ use tgskk_zenz::{Assistance, Status, Worker};
 
 use tgskk_core::input::{CskkDictionary, CskkKeyEvent, InputOutcome, InputSession, ModeChange};
 
+#[cfg(windows)]
+mod broker_protocol;
 mod candidates;
 mod persistence;
 mod skkserv;
