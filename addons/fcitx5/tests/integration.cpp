@@ -9,6 +9,7 @@
 #include <fcitx/addonmanager.h>
 #include <fcitx/candidatelist.h>
 #include <fcitx/focusgroup.h>
+#include <fcitx/globalconfig.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputcontextmanager.h>
 #include <fcitx/inputmethodengine.h>
@@ -699,21 +700,25 @@ void verifyZenz(Instance &instance) {
   if (!std::getenv("TGSKK_TEST_ZENZ")) {
     return;
   }
+  FCITX_ASSERT(instance.globalConfig().altTriggerKeys().empty());
   FocusGroup focus("zenz-test", instance.inputContextManager());
   TestContext context(instance.inputContextManager());
   context.setFocusGroup(&focus);
   context.focusIn();
   instance.setCurrentInputMethod(&context, "tgskk", false);
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
-  auto convert = [&](const std::string &left, bool wait) {
-    context.surroundingText().setText(left, utf8::length(left),
-                                      utf8::length(left));
+  auto convertKisha = [&](bool wait = true) {
     sequence(context, "K i s h a");
     if (wait) {
       std::this_thread::sleep_for(std::chrono::milliseconds(120));
     }
     send(context, "space");
     return context.inputPanel().clientPreedit().toString();
+  };
+  auto convert = [&](const std::string &left, bool wait) {
+    const auto caret = utf8::length(left);
+    context.surroundingText().setText(left, caret, caret);
+    return convertKisha(wait);
   };
   auto station = convert("駅で", true);
   const auto readyDeadline =
@@ -737,32 +742,20 @@ void verifyZenz(Instance &instance) {
   context.reset();
   context.setCapabilityFlags(CapabilityFlag::Preedit);
   context.surroundingText().setText("駅で秘密", 2, 4);
-  sequence(context, "K i s h a");
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  send(context, "space");
-  FCITX_ASSERT(context.inputPanel().clientPreedit().toString() == "▼記者");
+  FCITX_ASSERT(convertKisha() == "▼記者");
   context.reset();
-  // Without usable surrounding text, locally committed input supplies context.
-  context.surroundingText().invalidate();
-  sequence(context, "E k i space Return d e");
-  sequence(context, "K i s h a");
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  send(context, "space");
-  FCITX_ASSERT(context.inputPanel().clientPreedit().toString() == "▼汽車");
-  context.reset();
+  for (const auto *shift : {"Shift_L", "Shift_R"}) {
+    context.surroundingText().invalidate();
+    sequence(context, "E k i space Return d e");
+    FCITX_ASSERT(!send(context, shift)) << shift;
+    FCITX_ASSERT(convertKisha() == "▼汽車") << shift;
+    FCITX_ASSERT(context.inputPanel().auxUp().toString() == "AI-ranked");
+    context.reset();
+  }
   context.focusOut();
   context.focusIn();
-  sequence(context, "K i s h a");
-  std::this_thread::sleep_for(std::chrono::milliseconds(120));
-  send(context, "space");
-  FCITX_ASSERT(context.inputPanel().clientPreedit().toString() == "▼記者");
+  FCITX_ASSERT(convertKisha() == "▼記者");
   context.reset();
-  auto currentKisha = [&]() {
-    sequence(context, "K i s h a");
-    std::this_thread::sleep_for(std::chrono::milliseconds(120));
-    send(context, "space");
-    return context.inputPanel().clientPreedit().toString();
-  };
   context.surroundingText().setText("大学教授の", 5, 5);
   sequence(context, "K o u e n");
   std::this_thread::sleep_for(std::chrono::milliseconds(120));
@@ -773,25 +766,25 @@ void verifyZenz(Instance &instance) {
   // The application keeps reporting its pre-commit snapshot.
   context.surroundingText().setText("", 0, 0);
   sequence(context, "E k i space Return d e");
-  FCITX_ASSERT(currentKisha() == "▼汽車");
+  FCITX_ASSERT(convertKisha() == "▼汽車");
   context.reset();
 
   context.surroundingText().invalidate();
   sequence(context, "E k i space Return d e");
   FCITX_ASSERT(!send(context, "Left"));
-  FCITX_ASSERT(currentKisha() == "▼記者");
+  FCITX_ASSERT(convertKisha() == "▼記者");
   context.reset();
 
   context.surroundingText().setText("駅で", 2, 2);
   send(context, "Control+j");
   context.surroundingText().invalidate();
-  FCITX_ASSERT(currentKisha() == "▼記者");
+  FCITX_ASSERT(convertKisha() == "▼記者");
   context.reset();
 
   // A caret past the end of the text means the context is not observed, so
   // the AI must not rank with it.
   context.surroundingText().setText("駅で", 99, 99);
-  FCITX_ASSERT(currentKisha() == "▼記者");
+  FCITX_ASSERT(convertKisha() == "▼記者");
   context.reset();
 
   context.setCapabilityFlags(
@@ -799,7 +792,7 @@ void verifyZenz(Instance &instance) {
   sequence(context, "E k i d e space Return");
   FCITX_ASSERT(context.commits.back() == "駅で");
   context.setCapabilityFlags(CapabilityFlag::Preedit);
-  FCITX_ASSERT(currentKisha() == "▼記者");
+  FCITX_ASSERT(convertKisha() == "▼記者");
   context.reset();
 
   // A mouse selection can arrive after the application has changed its text.
@@ -809,7 +802,7 @@ void verifyZenz(Instance &instance) {
   context.inputPanel().candidateList()->candidate(0).select(&context);
   FCITX_ASSERT(context.commits.back() == "駅");
   sequence(context, "d e");
-  FCITX_ASSERT(currentKisha() == "▼汽車");
+  FCITX_ASSERT(convertKisha() == "▼汽車");
   context.reset();
 
   FCITX_ASSERT(convert("駅で", true) == "▼汽車");
@@ -883,6 +876,7 @@ int main() {
                    std::filesystem::path(TGSKK_ZENZ_MODEL).filename());
   }
   std::filesystem::create_directories(root / "config/conf");
+  std::ofstream(root / "config/config") << "[Hotkey]\nAltTriggerKeys=\n";
   std::ofstream dictionary(root / "SKK-JISYO.utf8");
   std::ifstream demo(TGSKK_SOURCE_DIR "/examples/SKK-JISYO.demo.utf8");
   dictionary << demo.rdbuf();
