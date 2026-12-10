@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "../broker_client.h"
+#include "../broker_codec.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
@@ -22,14 +23,14 @@ void rightContextFraming() {
   q.permissions = 5;
   q.context = "駅で";
   q.right = "を見る";
-  const auto decoded = request(encode(q));
+  const auto decoded = decodeBrokerRequest(encodeBrokerRequest(q).bytes());
   require(decoded.context == q.context && decoded.right == q.right,
           "right context framing");
   q.permissions = 4;
   q.context.clear();
   bool rejected = false;
   try {
-    request(encode(q));
+    decodeBrokerRequest(encodeBrokerRequest(q).bytes());
   } catch (const std::runtime_error &) {
     rejected = true;
   }
@@ -332,7 +333,9 @@ void malformedAndIsolation(const std::wstring &program,
     q.fingerprint = broker.config.fingerprint;
     q.op = Op::Mode;
     q.argument = 256;
-    auto body = encode(q);
+    const auto frame = encodeBrokerRequest(q);
+    const auto encoded = frame.bytes();
+    std::vector<uint8_t> body(encoded.begin(), encoded.end());
     if (variant == 0)
       body[4] = 99;
     if (variant == 1)
@@ -355,7 +358,7 @@ void malformedAndIsolation(const std::wstring &program,
             "send malformed frame");
     std::vector<uint8_t> reply;
     if (duplicate.read(reply, monotonicMillis() + 100))
-      require(snapshot(reply).failed, "malformed request succeeded");
+      require(decodeBrokerSnapshot(reply).failed, "malformed request succeeded");
     type(*b, "a");
     require(b->current.committed == "あ",
             "malformed peer blocked valid client");

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "broker_queue.h"
+#include "broker_rendezvous.h"
 #include "../common/candidates.h"
 #include <atomic>
 #include <chrono>
@@ -95,14 +96,14 @@ void acceptClients(Handle listener, PipeSecurity &security,
                            DUPLICATE_SAME_ACCESS))
         throw std::runtime_error("Rendezvous handle");
       Channel rendezvous{Handle(copy)};
-      Writer body;
+      RendezvousWriter body;
       body.string(utf8(dedicated));
       const auto deadline = monotonicMillis() + 100;
       std::vector<uint8_t> ack;
       if (!rendezvous.write(body.data, deadline) ||
           !rendezvous.read(ack, deadline))
         throw std::runtime_error("Rendezvous expired");
-      Reader confirmation(ack);
+      RendezvousReader confirmation(ack);
       if (confirmation.u64() != nonce)
         throw std::runtime_error("Invalid rendezvous acknowledgement");
       confirmation.end();

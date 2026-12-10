@@ -219,10 +219,11 @@ bool Channel::transfer(void *data, DWORD size, bool writing,
   }
   return true;
 }
-bool Channel::write(const std::vector<uint8_t> &body, uint64_t deadline) {
+bool Channel::write(std::span<const uint8_t> body, uint64_t deadline) {
   if (body.size() > 65536)
     return false;
   std::vector<uint8_t> frame;
+  frame.reserve(4 + body.size());
   for (unsigned shift = 0; shift < 32; shift += 8)
     frame.push_back(static_cast<uint8_t>(body.size() >> shift));
   frame.insert(frame.end(), body.begin(), body.end());

@@ -45,6 +45,20 @@ uint8_t tgskk_broker_decode_request(TgskkBrokerBytes frame,
 TgskkBrokerFrame tgskk_broker_encode_snapshot(const TgskkBrokerSnapshot *view);
 void tgskk_broker_free_frame(TgskkBrokerFrame frame);
 
+/* A null result means success. Otherwise the diagnostic is static and out is
+ * untouched. Release a successful output frame exactly once through Rust. */
+const char *tgskk_broker_encode_request(const TgskkBrokerRequest *view,
+                                        TgskkBrokerFrame *out);
+
+/* A null result means success. On success the strings borrow frame, and
+ * out->candidates points to the supplied slots. On failure the diagnostic
+ * is static and out and slots are untouched. */
+const char *tgskk_broker_decode_snapshot(TgskkBrokerBytes frame,
+                                         uint32_t inline_candidates,
+                                         TgskkBrokerSnapshot *out,
+                                         TgskkBrokerCandidate *slots,
+                                         size_t capacity);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,8 +1,8 @@
-use std::{mem::ManuallyDrop, panic::catch_unwind, ptr, slice, str};
+use std::{ffi::c_char, mem::ManuallyDrop, panic::catch_unwind, ptr, slice, str};
 
 use tgskk_frontend::{
     CANDIDATE_PAGE_SIZE,
-    broker_protocol::{Candidate, Request, Snapshot},
+    broker_protocol::{Candidate, Error, Request, Snapshot},
 };
 
 #[repr(C)]
@@ -48,6 +48,23 @@ struct RequestView {
     permissions: u32,
     context: Bytes,
     right: Bytes,
+}
+
+impl RequestView {
+    unsafe fn request(&self) -> Result<Request<'_>, Error> {
+        Ok(Request {
+            op: self.op.try_into()?,
+            sequence: self.sequence,
+            deadline: self.deadline,
+            fingerprint: self.fingerprint,
+            generation: self.generation,
+            argument: self.argument,
+            modifiers: self.modifiers,
+            permissions: self.permissions,
+            context: unsafe { self.context.text() }.ok_or(Error::InvalidText)?,
+            right: unsafe { self.right.text() }.ok_or(Error::InvalidText)?,
+        })
+    }
 }
 
 #[repr(C)]
@@ -166,12 +183,116 @@ unsafe extern "C" fn tgskk_broker_encode_snapshot(view: *const SnapshotView) -> 
     else {
         return FAILED_FRAME;
     };
+    own_frame(bytes)
+}
+
+fn own_frame(bytes: Vec<u8>) -> Frame {
     let mut bytes = ManuallyDrop::new(bytes);
     Frame {
         data: bytes.as_mut_ptr(),
         size: bytes.len(),
         capacity: bytes.capacity(),
     }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_broker_encode_request(
+    view: *const RequestView,
+    out: *mut Frame,
+) -> *const c_char {
+    if out.is_null() {
+        return c"Missing broker frame output".as_ptr();
+    }
+    let Ok(encoded) = catch_unwind(|| {
+        let view = unsafe { view.as_ref() }.ok_or(Error::InvalidPermissions)?;
+        unsafe { view.request() }?.encode()
+    }) else {
+        return c"Broker request encoder panicked".as_ptr();
+    };
+    match encoded {
+        Ok(bytes) => {
+            unsafe { out.write(own_frame(bytes)) };
+            ptr::null()
+        }
+        Err(error) => codec_error(error),
+    }
+}
+
+fn codec_error(error: Error) -> *const c_char {
+    match error {
+        Error::Version => c"Broker protocol version",
+        Error::FrameLimit => c"Protocol frame limit",
+        Error::StringLimit => c"Protocol string limit",
+        Error::InvalidText => c"Invalid UTF-8 or embedded NUL in broker text",
+        Error::Truncated => c"Truncated protocol data",
+        Error::TrailingData => c"Trailing protocol data",
+        Error::UnknownOperation => c"Unknown broker operation",
+        Error::InvalidPermissions => c"Invalid request permissions",
+        Error::InvalidStatus => c"Invalid reply status",
+        Error::CandidatePageLimit => c"Candidate page limit",
+        Error::InvalidDeferred => c"Invalid deferred broker request",
+        Error::InvalidView => c"Invalid broker view",
+    }
+    .as_ptr()
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_broker_decode_snapshot(
+    frame: Bytes,
+    inline_candidates: u32,
+    out: *mut SnapshotView,
+    slots: *mut CandidateView,
+    capacity: usize,
+) -> *const c_char {
+    if out.is_null() {
+        return c"Missing broker snapshot output".as_ptr();
+    }
+    let Ok(decoded) = catch_unwind(|| {
+        let bytes = unsafe { frame.slice() }.ok_or(Error::FrameLimit)?;
+        Snapshot::decode(bytes, inline_candidates)
+    }) else {
+        return c"Broker snapshot decoder panicked".as_ptr();
+    };
+    let snapshot = match decoded {
+        Ok(snapshot) => snapshot,
+        Err(error) => return codec_error(error),
+    };
+    let count = snapshot.candidates.len();
+    if count > capacity || (count != 0 && slots.is_null()) {
+        return c"Insufficient broker candidate output".as_ptr();
+    }
+    for (index, candidate) in snapshot.candidates.into_iter().enumerate() {
+        unsafe {
+            slots.add(index).write(CandidateView {
+                text: candidate.text.into(),
+                annotation: candidate.annotation.into(),
+            });
+        }
+    }
+    unsafe {
+        out.write(SnapshotView {
+            sequence: snapshot.sequence,
+            epoch: snapshot.epoch,
+            generation: snapshot.generation,
+            processed_keys: snapshot.processed_keys,
+            failed: u32::from(snapshot.failed),
+            flags: snapshot.flags,
+            selected: snapshot.selected,
+            count: snapshot.count,
+            start: snapshot.start,
+            mode: snapshot.mode,
+            ai: snapshot.ai,
+            persistence: snapshot.persistence,
+            committed: snapshot.committed.into(),
+            preedit: snapshot.preedit.into(),
+            label: snapshot.label.into(),
+            error: snapshot.error.into(),
+            eligibility: snapshot.eligibility,
+            candidates: slots,
+            candidate_count: count,
+        });
+    }
+    ptr::null()
 }
 
 #[unsafe(no_mangle)]

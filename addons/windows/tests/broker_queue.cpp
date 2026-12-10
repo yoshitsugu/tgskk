@@ -16,9 +16,21 @@ static std::shared_ptr<Client> client() {
 static void verifyBrokerCodec() {
   const Request request{Op::Key, 0x0102030405060708, 2, 3, 4, 'k', 5, 7, "駅",
                         "へ"};
-  const auto bytes = encode(request);
-  require(encode(decodeBrokerRequest(bytes)) == bytes,
-          "Rust request decoder differs from C++ codec");
+  const auto frame = encodeBrokerRequest(request);
+  const auto decoded = decodeBrokerRequest(frame.bytes());
+  require(decoded.sequence == request.sequence && decoded.context == "駅" &&
+              decoded.right == "へ" && decoded.permissions == 7,
+          "Broker request fields were lost at the FFI boundary");
+
+  auto oversized = request;
+  oversized.context.assign(8193, 'a');
+  bool rejected = false;
+  try {
+    (void)encodeBrokerRequest(oversized);
+  } catch (const std::runtime_error &error) {
+    rejected = std::string_view(error.what()) == "Protocol string limit";
+  }
+  require(rejected, "Rust request encoder lost the string-limit diagnostic");
 
   Snapshot view;
   view.sequence = request.sequence;
@@ -36,10 +48,12 @@ static void verifyBrokerCodec() {
   view.eligibility.front() = 0x81;
   view.eligibility.back() = 0xf0;
   view.candidates.push_back({"汽車", "注"});
-  const auto encoded = encodeBrokerSnapshot(view);
-  require(encoded == encode(view), "Rust snapshot encoder differs from C++");
-  require(snapshot(encoded).candidates.front().annotation == "注",
-          "C++ client rejected a Rust snapshot");
+  const auto reply = decodeBrokerSnapshot(encodeBrokerSnapshot(view));
+  require(reply.sequence == view.sequence &&
+              reply.eligibility == view.eligibility &&
+              reply.candidates.size() == 1 &&
+              reply.candidates.front().annotation == "注",
+          "Broker snapshot fields were lost at the FFI boundary");
 }
 int main() {
   try {
@@ -55,7 +69,7 @@ int main() {
       ReloadPause pause(queue);
       require(queue.jobs.empty() && first->ready,
               "queued key was left waiting for dictionary I/O");
-      auto deferred = snapshot(first->reply);
+      auto deferred = decodeBrokerSnapshot(first->reply);
       require(deferred.sequence == 12 && deferred.epoch == queue.epoch &&
                   deferred.failed && deferred.flags == reloadDeferred,
               "queued key lacked an explicit not-executed response");
@@ -63,7 +77,7 @@ int main() {
       require(queue.submit({second, key}) && second->ready &&
                   queue.jobs.empty(),
               "key arriving during reload was queued for execution");
-      require(snapshot(second->reply).sequence == 13,
+      require(decodeBrokerSnapshot(second->reply).sequence == 13,
               "deferred key reply was mismatched");
     }
     require(queue.submit({first, key}) && queue.jobs.size() == 1,
@@ -77,11 +91,13 @@ int main() {
       page.start = static_cast<uint32_t>(
           tgskk::candidatePageStart(page.selected, inlineCount));
       page.candidates.resize(std::min<uint32_t>(7, page.count - page.start));
-      require(snapshot(encode(page), inlineCount).start == page.start,
-              "non-default inline count rejected a valid candidate page");
+      require(
+          decodeBrokerSnapshot(encodeBrokerSnapshot(page), inlineCount).start ==
+              page.start,
+          "non-default inline count rejected a valid candidate page");
       bool rejected = false;
       try {
-        (void)snapshot(encode(page), 4);
+        (void)decodeBrokerSnapshot(encodeBrokerSnapshot(page), 4);
       } catch (const std::exception &) {
         rejected = true;
       }
