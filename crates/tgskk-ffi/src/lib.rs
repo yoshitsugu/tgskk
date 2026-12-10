@@ -15,6 +15,8 @@ use tgskk_core::input::{CskkDictionary, CskkKeyEvent, InputOutcome, InputSession
 
 #[cfg(windows)]
 mod broker_protocol;
+#[cfg(windows)]
+mod broker_session;
 mod candidates;
 mod persistence;
 mod skkserv;
@@ -71,6 +73,8 @@ struct TgskkView {
 
 struct TgskkSession {
     input: InputSession,
+    #[cfg(windows)]
+    broker: tgskk_frontend::broker_session::BrokerSession,
     context: tgskk_frontend::Context,
     network_allowed: Rc<Cell<bool>>,
     lookup_pending: Rc<Cell<bool>>,
@@ -100,6 +104,8 @@ impl TgskkSession {
     fn new(input: InputSession) -> Result<Self, String> {
         let mut session = Self {
             input,
+            #[cfg(windows)]
+            broker: tgskk_frontend::broker_session::BrokerSession::default(),
             context: tgskk_frontend::Context::default(),
             network_allowed: Rc::new(Cell::new(false)),
             lookup_pending: Rc::new(Cell::new(false)),
