@@ -358,7 +358,8 @@ void malformedAndIsolation(const std::wstring &program,
             "send malformed frame");
     std::vector<uint8_t> reply;
     if (duplicate.read(reply, monotonicMillis() + 100))
-      require(decodeBrokerSnapshot(reply).failed, "malformed request succeeded");
+      require(decodeBrokerSnapshot(reply).failed,
+              "malformed request succeeded");
     type(*b, "a");
     require(b->current.committed == "あ",
             "malformed peer blocked valid client");
