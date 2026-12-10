@@ -29,7 +29,7 @@ void serve(const std::shared_ptr<Client> &client,
     verifyPeer(client->channel.handle(), true, identity);
     std::vector<uint8_t> bytes;
     while (!queue->stopped && client->channel.read(bytes, UINT64_MAX)) {
-      auto q = request(bytes);
+      auto q = decodeBrokerRequest(bytes);
       const auto now = monotonicMillis();
       if (q.sequence != client->next++ || q.deadline <= now)
         break;
@@ -646,7 +646,7 @@ int wmain(int argc, wchar_t **argv) {
         continue;
       std::vector<uint8_t> result;
       try {
-        result = encode(core.process(job));
+        result = encodeBrokerSnapshot(core.process(job));
       } catch (...) {
         job.client->live = false;
         job.client->wake.notify_one();

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
-#include "broker_protocol.h"
+#include "broker_server_codec.h"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -37,7 +37,7 @@ struct Queue {
     reply.epoch = epoch;
     reply.failed = true;
     reply.flags = reloadDeferred;
-    auto bytes = encode(reply);
+    auto bytes = encodeBrokerSnapshot(reply);
     std::lock_guard lock(job.client->mutex);
     job.client->reply = std::move(bytes);
     job.client->ready = true;

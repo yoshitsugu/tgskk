@@ -5,6 +5,7 @@
 //! and the results must match the previous C++ implementation exactly,
 //! including unsigned wraparound semantics at the extreme values of `usize`.
 
+pub mod broker_protocol;
 pub mod candidates;
 pub mod display;
 pub mod mode_colors;
