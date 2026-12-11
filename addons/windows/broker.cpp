@@ -1,11 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "broker_queue.h"
 #include "broker_rendezvous.h"
-#include "tgskk-broker-dictionaries.h"
-#include "tgskk-broker-inputs.h"
-#include "tgskk-broker-save.h"
-#include "tgskk-broker-services.h"
-#include "../common/candidates.h"
+#include "tgskk-broker-core.h"
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -15,7 +11,6 @@
 #include <mutex>
 #include <optional>
 #include <thread>
-#include <tuple>
 #include <utility>
 
 using namespace tgskk::windows;
@@ -127,357 +122,266 @@ void acceptClients(Handle listener, PipeSecurity &security,
     SetEvent(shutdownEvent.value);
   }
 }
-struct Dictionaries {
-  Config config;
-  const std::wstring userPath;
-  Handle lock;
-  std::unique_ptr<TgskkBrokerDictionaries,
-                  decltype(&tgskk_broker_dictionaries_free)>
-      store{nullptr, tgskk_broker_dictionaries_free};
-  TgskkRuntime *runtime() const {
-    return tgskk_broker_dictionaries_runtime(store.get());
-  }
-  TgskkSaver *saver() const {
-    return tgskk_broker_dictionaries_saver(store.get());
-  }
-  const char *diagnostic() const {
-    return tgskk_broker_dictionaries_diagnostic(store.get());
-  }
-  explicit Dictionaries(Config settings)
-      : config(std::move(settings)), userPath(config.userDictionary) {
-    std::filesystem::create_directories(
-        std::filesystem::path(config.userDictionary).parent_path());
-    Handle user(
-        CreateFileW(config.userDictionary.c_str(), GENERIC_READ | GENERIC_WRITE,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                    nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-    if (user) {
-      BY_HANDLE_FILE_INFORMATION information{};
-      if (!GetFileInformationByHandle(user.value, &information) ||
-          information.nNumberOfLinks != 1)
-        throw std::runtime_error("User dictionary must not have hard links");
-      std::wstring final(32768, L'\0');
-      const auto n = GetFinalPathNameByHandleW(user.value, final.data(),
-                                               static_cast<DWORD>(final.size()),
-                                               FILE_NAME_NORMALIZED);
-      if (!n || n >= final.size())
-        throw std::runtime_error("User dictionary canonical path");
-      final.resize(n);
-      config.userDictionary = final;
-      lock = Handle(CreateFileW((final + L".lock").c_str(),
-                                GENERIC_READ | GENERIC_WRITE,
-                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-      OVERLAPPED overlap{};
-      if (lock &&
-          !LockFileEx(lock.value,
-                      LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1,
-                      0, &overlap))
-        lock = Handle();
-    }
-    user = Handle();
-    char *error = nullptr;
-    const auto dictionary = utf8(config.dictionary),
-               userDictionary = utf8(config.userDictionary);
-    store.reset(tgskk_broker_dictionaries_new(
-        dictionary.c_str(), config.encoding.c_str(),
-        lock ? userDictionary.c_str() : nullptr, &error));
-    const std::unique_ptr<char, decltype(&tgskk_string_free)> diagnostic(
-        error, tgskk_string_free);
-    if (!store)
-      throw std::runtime_error(diagnostic
-                                   ? diagnostic.get()
-                                   : "Cannot initialize broker dictionary");
-    if (!lock && std::filesystem::exists(config.userDictionary))
-      tgskk_broker_dictionaries_readonly(store.get(), userDictionary.c_str());
-  }
-};
-struct Services {
-  Config config;
-  std::unique_ptr<TgskkBrokerServices, decltype(&tgskk_broker_services_free)>
-      resources{nullptr, tgskk_broker_services_free};
-  explicit Services(Config settings) : config(std::move(settings)) {
-    const bool aiAvailable = config.ai &&
-                             std::filesystem::exists(config.worker) &&
-                             std::filesystem::exists(config.model);
-    const auto worker = aiAvailable ? utf8(config.worker) : std::string{};
-    const auto model = aiAvailable ? utf8(config.model) : std::string{};
-    resources.reset(tgskk_broker_services_new(
-        config.ai, aiAvailable ? worker.c_str() : nullptr,
-        aiAvailable ? model.c_str() : nullptr));
-    if (!resources)
-      throw std::runtime_error("Cannot initialize broker services");
-    const bool google = config.server == "Google";
-    const bool helperAvailable =
-        google && std::filesystem::exists(config.helper);
-    const auto helper = helperAvailable ? utf8(config.helper) : std::string{};
-    const auto server = google ? TGSKK_BROKER_SERVER_GOOGLE
-                        : config.server == "Custom"
-                            ? TGSKK_BROKER_SERVER_CUSTOM
-                            : TGSKK_BROKER_SERVER_DISABLED;
-    const TgskkBrokerServerConfig options{
-        helperAvailable ? helper.c_str() : nullptr, config.host.c_str(),
-        config.serverEncoding.c_str(), static_cast<uint32_t>(server),
-        config.port};
-    if (!tgskk_broker_services_open_server(resources.get(), &options))
-      throw std::runtime_error("Invalid broker SKK server configuration");
-  }
+using DictionaryPtr =
+    std::unique_ptr<TgskkBrokerDictionaries,
+                    decltype(&tgskk_broker_dictionaries_free)>;
+using ServicePtr =
+    std::unique_ptr<TgskkBrokerServices, decltype(&tgskk_broker_services_free)>;
 
-  bool matches(const Config &other) const {
-    return std::tie(config.ai, config.worker, config.model, config.server,
-                    config.helper, config.host, config.port,
-                    config.serverEncoding) ==
-           std::tie(other.ai, other.worker, other.model, other.server,
-                    other.helper, other.host, other.port, other.serverEncoding);
-  }
+struct DictionaryLock {
+  std::wstring userPath;
+  std::wstring basePath;
+  std::string encoding;
+  Handle handle;
+  const TgskkBrokerDictionaries *token = nullptr;
 };
-struct Engine {
-  Config config;
-  std::shared_ptr<Dictionaries> dictionaries;
-  std::shared_ptr<Services> services;
-  TgskkRuntime *runtime = nullptr;
-  Engine(Config settings, std::shared_ptr<Dictionaries> shared,
-         std::shared_ptr<Services> assistance)
-      : config(std::move(settings)), dictionaries(std::move(shared)),
-        services(std::move(assistance)) {
-    char *error = nullptr;
-    try {
-      if (config.dictionary != dictionaries->config.dictionary ||
-          config.encoding != dictionaries->config.encoding) {
-        runtime = tgskk_runtime_with_dictionary(
-            dictionaries->runtime(), utf8(config.dictionary).c_str(),
-            config.encoding.c_str(), &error);
-        std::string message = error ? error : "Cannot reload dictionary";
-        tgskk_string_free(error);
-        if (!runtime)
-          throw std::runtime_error(message);
-      }
-      if (!services)
-        services = std::make_shared<Services>(config);
-    } catch (...) {
-      tgskk_runtime_free(runtime);
-      throw;
-    }
+
+DictionaryPtr openDictionary(Config config, Handle &lock) {
+  std::filesystem::create_directories(
+      std::filesystem::path(config.userDictionary).parent_path());
+  Handle user(
+      CreateFileW(config.userDictionary.c_str(), GENERIC_READ | GENERIC_WRITE,
+                  FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                  nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+  if (user) {
+    BY_HANDLE_FILE_INFORMATION information{};
+    if (!GetFileInformationByHandle(user.value, &information) ||
+        information.nNumberOfLinks != 1)
+      throw std::runtime_error("User dictionary must not have hard links");
+    std::wstring final(32768, L'\0');
+    const auto n = GetFinalPathNameByHandleW(user.value, final.data(),
+                                             static_cast<DWORD>(final.size()),
+                                             FILE_NAME_NORMALIZED);
+    if (!n || n >= final.size())
+      throw std::runtime_error("User dictionary canonical path");
+    final.resize(n);
+    config.userDictionary = final;
+    lock = Handle(CreateFileW((final + L".lock").c_str(),
+                              GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                              OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    OVERLAPPED overlap{};
+    if (lock && !LockFileEx(lock.value,
+                            LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY,
+                            0, 1, 0, &overlap))
+      lock = Handle();
   }
-  TgskkRuntime *dictionary() const {
-    return runtime ? runtime : dictionaries->runtime();
-  }
-  ~Engine() { tgskk_runtime_free(runtime); }
-};
-struct SessionResources {
-  std::shared_ptr<Engine> engine;
-  std::shared_ptr<Client> client;
-};
+  user = Handle();
+  char *error = nullptr;
+  const auto dictionary = utf8(config.dictionary),
+             userDictionary = utf8(config.userDictionary);
+  DictionaryPtr store(tgskk_broker_dictionaries_new(
+                          dictionary.c_str(), config.encoding.c_str(),
+                          lock ? userDictionary.c_str() : nullptr, &error),
+                      tgskk_broker_dictionaries_free);
+  const std::unique_ptr<char, decltype(&tgskk_string_free)> diagnostic(
+      error, tgskk_string_free);
+  if (!store)
+    throw std::runtime_error(
+        diagnostic ? diagnostic.get() : "Cannot initialize broker dictionary");
+  if (!lock && std::filesystem::exists(config.userDictionary))
+    tgskk_broker_dictionaries_readonly(store.get(), userDictionary.c_str());
+  return store;
+}
+ServicePtr openServices(const Config &config) {
+  const bool aiAvailable = config.ai &&
+                           std::filesystem::exists(config.worker) &&
+                           std::filesystem::exists(config.model);
+  const auto worker = aiAvailable ? utf8(config.worker) : std::string{};
+  const auto model = aiAvailable ? utf8(config.model) : std::string{};
+  ServicePtr resources(tgskk_broker_services_new(
+                           config.ai, aiAvailable ? worker.c_str() : nullptr,
+                           aiAvailable ? model.c_str() : nullptr),
+                       tgskk_broker_services_free);
+  if (!resources)
+    throw std::runtime_error("Cannot initialize broker services");
+  const bool google = config.server == "Google";
+  const bool helperAvailable = google && std::filesystem::exists(config.helper);
+  const auto helper = helperAvailable ? utf8(config.helper) : std::string{};
+  const auto server = google ? TGSKK_BROKER_SERVER_GOOGLE
+                      : config.server == "Custom"
+                          ? TGSKK_BROKER_SERVER_CUSTOM
+                          : TGSKK_BROKER_SERVER_DISABLED;
+  const TgskkBrokerServerConfig options{
+      helperAvailable ? helper.c_str() : nullptr, config.host.c_str(),
+      config.serverEncoding.c_str(), static_cast<uint32_t>(server),
+      config.port};
+  if (!tgskk_broker_services_open_server(resources.get(), &options))
+    throw std::runtime_error("Invalid broker SKK server configuration");
+  return resources;
+}
+
+// Lengths preserve the previous exact, field-by-field equality, including
+// Windows UTF-16 path code units and separators embedded in settings values.
+std::string serviceKey(const Config &config) {
+  std::string key;
+  const auto append = [&](auto field) {
+    const size_t size = field.size() * sizeof(*field.data());
+    key.append(reinterpret_cast<const char *>(&size), sizeof(size));
+    key.append(reinterpret_cast<const char *>(field.data()), size);
+  };
+  key.push_back(config.ai ? '1' : '0');
+  append(std::wstring_view(config.worker));
+  append(std::wstring_view(config.model));
+  append(std::string_view(config.server));
+  append(std::wstring_view(config.helper));
+  append(std::string_view(config.host));
+  append(std::string_view(config.serverEncoding));
+  append(std::to_string(config.port));
+  return key;
+}
+
 class ReloadWaiting : public std::runtime_error {
 public:
   ReloadWaiting()
       : std::runtime_error("Dictionary reload waits for pending input") {}
 };
-class Core {
+
+class BrokerHost {
   Config origin;
   std::shared_ptr<Queue> queue;
-  // Retain the latest resources between client reconnects.
-  std::shared_ptr<Engine> warmEngine;
-  std::vector<std::weak_ptr<Engine>> engines;
-  std::vector<std::shared_ptr<Dictionaries>> stores;
-  std::map<uint64_t, SessionResources> sessions;
-  std::unique_ptr<TgskkBrokerInputs, decltype(&tgskk_broker_inputs_free)>
-      inputs{tgskk_broker_inputs_new(), tgskk_broker_inputs_free};
-  uint64_t epoch, lastKey = 0;
-  uint64_t failedFingerprint = 0, retryAfter = 0;
-  std::string reloadError;
-  std::shared_ptr<Engine> settings(uint64_t fingerprint) {
-    for (auto &weak : engines)
-      if (auto engine = weak.lock();
-          engine && engine->config.fingerprint == fingerprint)
-        return engine;
-    if (failedFingerprint == fingerprint && monotonicMillis() < retryAfter)
-      throw std::runtime_error(reloadError);
+  std::map<uint64_t, std::shared_ptr<Client>> clients;
+  // Dropping the Rust store and its saver precedes unlocking its file.
+  std::vector<DictionaryLock> locks;
+  std::unique_ptr<TgskkBrokerCore, decltype(&tgskk_broker_core_free)> core;
+
+  void settings(uint64_t fingerprint) {
+    if (tgskk_broker_core_has_engine(core.get(), fingerprint))
+      return;
+    if (const char *error = tgskk_broker_core_reload_error(
+            core.get(), fingerprint, monotonicMillis()))
+      throw std::runtime_error(error);
     try {
       const auto config = Config::load(origin.home, origin.broker);
-      if (config.fingerprint != fingerprint)
-        throw std::runtime_error("Settings changed during connection; retry");
-      std::shared_ptr<Dictionaries> dictionaries;
-      for (const auto &store : stores)
-        if (CompareStringOrdinal(store->userPath.c_str(), -1,
-                                 config.userDictionary.c_str(), -1,
-                                 TRUE) == CSTR_EQUAL) {
-          dictionaries = store;
-          break;
-        }
+      const auto existing = std::ranges::find_if(locks, [&](const auto &lock) {
+        return CompareStringOrdinal(lock.userPath.c_str(), -1,
+                                    config.userDictionary.c_str(), -1,
+                                    TRUE) == CSTR_EQUAL;
+      });
+      const bool alternate =
+          existing != locks.end() && (existing->basePath != config.dictionary ||
+                                      existing->encoding != config.encoding);
       std::optional<ReloadPause> pause;
-      // Loading another dictionary must not time out a live composition's keys.
-      if (!dictionaries ||
-          config.dictionary != dictionaries->config.dictionary ||
-          config.encoding != dictionaries->config.encoding) {
-        if (tgskk_broker_inputs_composing(inputs.get()))
-          throw ReloadWaiting();
+      switch (tgskk_broker_core_check_reload(
+          core.get(), fingerprint, config.fingerprint,
+          existing == locks.end() || alternate)) {
+      case TGSKK_BROKER_RELOAD_MISMATCH:
+        throw std::runtime_error("Settings changed during connection; retry");
+      case TGSKK_BROKER_RELOAD_WAITING:
+        throw ReloadWaiting();
+      case TGSKK_BROKER_RELOAD_PAUSE:
         pause.emplace(*queue);
+        break;
       }
-      if (!dictionaries) {
-        dictionaries = std::make_shared<Dictionaries>(config);
-        stores.push_back(dictionaries);
+      const TgskkBrokerDictionaries *token;
+      if (existing == locks.end()) {
+        DictionaryLock native{config.userDictionary, config.dictionary,
+                              config.encoding, Handle(), nullptr};
+        auto store = openDictionary(config, native.handle);
+        locks.push_back(std::move(native));
+        token = tgskk_broker_core_add_store(core.get(), store.release());
+        locks.back().token = token;
+      } else {
+        token = existing->token;
       }
-      std::shared_ptr<Services> services;
-      for (const auto &weak : engines)
-        if (auto engine = weak.lock();
-            engine && engine->services->matches(config)) {
-          services = engine->services;
-          break;
-        }
-      auto engine = std::make_shared<Engine>(config, std::move(dictionaries),
-                                             std::move(services));
-      engines.push_back(engine);
-      warmEngine = engine;
-      return engine;
+      char *error = nullptr;
+      const auto base = alternate ? utf8(config.dictionary) : std::string{};
+      std::unique_ptr<TgskkBrokerPreparedEngine,
+                      decltype(&tgskk_broker_core_free_engine)>
+          engine(tgskk_broker_core_prepare_engine(
+                     core.get(), fingerprint, config.inlineCandidates, token,
+                     alternate ? base.c_str() : nullptr,
+                     config.encoding.c_str(), &error),
+                 tgskk_broker_core_free_engine);
+      const std::unique_ptr<char, decltype(&tgskk_string_free)> diagnostic(
+          error, tgskk_string_free);
+      if (!engine)
+        throw std::runtime_error(diagnostic ? diagnostic.get()
+                                            : "Cannot reload dictionary");
+      const auto key = serviceKey(config);
+      ServicePtr services(nullptr, tgskk_broker_services_free);
+      if (!tgskk_broker_core_has_services(core.get(), brokerBytes(key)))
+        services = openServices(config);
+      if (!tgskk_broker_core_publish(core.get(), engine.release(),
+                                     brokerBytes(key), services.release()))
+        throw std::runtime_error("Cannot publish broker settings");
     } catch (const ReloadWaiting &) {
       throw;
     } catch (const std::exception &error) {
-      failedFingerprint = fingerprint;
-      retryAfter = monotonicMillis() + 30000;
-      reloadError = error.what();
+      tgskk_broker_core_reload_failed(core.get(), fingerprint,
+                                      monotonicMillis(), error.what());
       throw;
     }
   }
 
 public:
-  Core(const Config &config, std::shared_ptr<Queue> transport)
-      : origin(config), queue(std::move(transport)), epoch(queue->epoch) {
+  BrokerHost(const Config &config, std::shared_ptr<Queue> transport)
+      : origin(config), queue(std::move(transport)),
+        core(tgskk_broker_core_new(queue->epoch), tgskk_broker_core_free) {
     settings(config.fingerprint);
   }
+
   void tick() {
-    std::erase_if(sessions, [&](const auto &item) {
-      if (item.second.client->live)
+    std::erase_if(clients, [&](const auto &item) {
+      if (item.second->live)
         return false;
-      tgskk_broker_inputs_remove(inputs.get(), item.first);
+      tgskk_broker_core_remove(core.get(), item.first);
       return true;
     });
-    scheduleSave(false);
-    std::erase_if(engines, [](const auto &weak) { return weak.expired(); });
-    std::erase_if(stores, [](const auto &store) {
-      return store.use_count() == 1 &&
-             tgskk_broker_save_can_release(store->saver());
+    tgskk_broker_core_tick(core.get(), monotonicMillis());
+    std::erase_if(locks, [&](const auto &lock) {
+      return !tgskk_broker_core_has_store(core.get(), lock.token);
     });
   }
-  void scheduleSave(bool force) {
-    for (const auto &store : stores)
-      tgskk_broker_save_tick(store->saver(), force, lastKey, monotonicMillis());
-  }
-  Snapshot process(const Job &job) {
+
+  BrokerFrame process(const Job &job) {
     const auto &q = job.request;
     const auto id = job.client->id;
-    Snapshot reply;
-    reply.sequence = q.sequence;
-    reply.epoch = epoch;
+    const auto request = brokerRequestView(q);
+    TgskkBrokerFrame reply{};
     try {
       if (q.op == Op::Hello) {
-        if (sessions.contains(id) || q.sequence != 1 || q.permissions ||
-            !q.context.empty() || !q.right.empty())
+        if (!tgskk_broker_core_validate_hello(core.get(), id, &request))
           throw std::runtime_error("Invalid hello");
-        auto engine = settings(q.fingerprint);
+        settings(q.fingerprint);
+        const auto entry = clients.emplace(id, job.client).first;
         char *error = nullptr;
-        std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)> input(
-            tgskk_session_new(engine->dictionary(), &error),
-            tgskk_session_free);
-        if (!input) {
-          std::string message = error ? error : "Cannot create broker session";
-          tgskk_string_free(error);
-          throw std::runtime_error(message);
+        if (!tgskk_broker_core_connect(core.get(), id, q.fingerprint, &error)) {
+          clients.erase(entry);
+          const std::unique_ptr<char, decltype(&tgskk_string_free)> diagnostic(
+              error, tgskk_string_free);
+          throw std::runtime_error(diagnostic ? diagnostic.get()
+                                              : "Cannot create broker session");
         }
-        tgskk_broker_services_attach(engine->services->resources.get(),
-                                     input.get());
-        tgskk_session_defer_missing(input.get(), 1);
-        const auto entry =
-            sessions.emplace(id, SessionResources{engine, job.client}).first;
-        if (!tgskk_broker_inputs_adopt(inputs.get(), id, input.get())) {
-          sessions.erase(entry);
-          throw std::runtime_error("Cannot register broker session");
-        }
-        (void)input.release();
       }
-      const auto found = sessions.find(id);
-      auto *input = tgskk_broker_inputs_get(inputs.get(), id);
-      if (found == sessions.end() || !input)
-        throw std::runtime_error("Session is not initialized");
-      auto &engine = *found->second.engine;
-      const auto &config = engine.config;
-      auto &dictionary = *engine.dictionaries;
-      if (q.fingerprint != config.fingerprint)
-        throw std::runtime_error("Session configuration mismatch");
-      const TgskkView *view = tgskk_session_view(input);
-      if (!view)
-        throw std::runtime_error("Invalid input session");
+      TgskkBrokerKeyResult key{};
+      uint64_t now = 0;
       if (q.op == Op::Key) {
-        const auto oldReading = std::string(view->preedit);
-        lastKey = monotonicMillis();
-        input = tgskk_broker_inputs_key(inputs.get(), id);
-        if (!input)
-          throw std::runtime_error("Session is not initialized");
-        const bool active = (q.permissions & 4) != 0;
-        tgskk_session_context(input, active ? q.context.c_str() : "",
-                              active ? q.right.c_str() : "",
-                              active && (q.permissions & 1));
-        const auto policy = tgskk_broker_key_policy(
-            input, q.permissions, q.argument, q.modifiers,
+        const auto started = monotonicMillis();
+        if (const char *error =
+                tgskk_broker_core_begin_key(core.get(), id, &request, started))
+          throw std::runtime_error(error);
+        const auto timeoutCheck =
             q.argument == ' ' && q.modifiers != TGSKK_MOD_SHIFT
                 ? monotonicMillis()
-                : lastKey);
-        tgskk_session_network_allowed(input, policy.network);
-        const bool succeeded =
-            tgskk_session_key(input, q.argument, policy.modifiers, 0) !=
-            nullptr;
-        view = tgskk_broker_finish_key(
-            input, oldReading.c_str(), succeeded, policy.network,
-            succeeded && policy.network ? monotonicMillis() : 0);
-      } else if (q.op == Op::Choose || q.op == Op::Select) {
-        if (!tgskk_broker_select(input, q.generation, q.argument,
-                                 q.op == Op::Select, &view))
-          throw std::runtime_error("Stale candidate selection");
-      } else if (q.op == Op::Reset || q.op == Op::Mode) {
-        if (q.op == Op::Mode && q.argument > 4)
-          throw std::runtime_error("Invalid input mode");
-        view = tgskk_broker_reset_or_set_mode(input, q.op == Op::Mode,
-                                              static_cast<uint8_t>(q.argument));
-      } else if (q.op == Op::Flush)
-        scheduleSave(true);
-      if (!view)
-        throw std::runtime_error(tgskk_session_error(input));
-      TgskkBrokerSnapshot inputView{};
-      std::array<TgskkBrokerCandidate, tgskk::candidatePageSize> slots{};
-      if (const char *error = tgskk_broker_snapshot_view(
-              input, q.sequence, epoch, static_cast<uint32_t>(q.op),
-              config.inlineCandidates, &inputView, slots.data(), slots.size()))
-        throw std::runtime_error(error);
-      reply = copyBrokerSnapshot(inputView);
-      if (!tgskk_broker_fill_eligibility(input, reply.eligibility.data()))
-        throw std::runtime_error(tgskk_session_error(input));
-      reply.processedKeys = tgskk_broker_inputs_processed_keys(inputs.get());
-      const auto services =
-          tgskk_broker_services_status(engine.services->resources.get());
-      const auto save = tgskk_broker_save_status(dictionary.saver());
-      reply.ai = services.ai;
-      reply.persistence = save.status;
-      reply.error = *save.error            ? save.error
-                    : *services.diagnostic ? services.diagnostic
-                                           : dictionary.diagnostic();
-
+                : started;
+        key = tgskk_broker_core_key(core.get(), id, &request, timeoutCheck);
+        if (key.succeeded && key.network)
+          now = monotonicMillis();
+      } else if (q.op == Op::Flush) {
+        now = monotonicMillis();
+      }
+      reply = tgskk_broker_core_reply(core.get(), id, &request, key, now);
     } catch (const std::exception &error) {
-      reply.failed = true;
-      reply.error = error.what();
+      reply = tgskk_broker_core_failure(queue->epoch, q.sequence, error.what());
     }
-    return reply;
+    return BrokerFrame(reply);
   }
+
   bool flush() {
     const auto deadline = monotonicMillis() + 5000;
-    const auto idle = [&] {
-      for (const auto &store : stores)
-        if (store->saver() && !tgskk_saver_idle(store->saver()))
-          return false;
-      return true;
-    };
     do {
-      scheduleSave(true);
-      if (idle())
+      if (tgskk_broker_core_flush(core.get(), monotonicMillis()))
         return true;
       Sleep(1);
     } while (monotonicMillis() < deadline);
@@ -517,7 +421,7 @@ int wmain(int argc, wchar_t **argv) {
     // Keep the job until kernel process teardown; closing it also kills us.
     children.value = INVALID_HANDLE_VALUE;
     auto queue = std::make_shared<Queue>();
-    Core core(config, queue);
+    BrokerHost broker(config, queue);
     // The single input owner must not compete at the scorer's CPU priority.
     if (!SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL))
       throw std::runtime_error("Cannot prioritize broker input thread");
@@ -528,7 +432,7 @@ int wmain(int argc, wchar_t **argv) {
     std::thread acceptor(acceptClients, std::move(listener), std::ref(security),
                          identity, name, queue);
     while (WaitForSingleObject(shutdownEvent.value, 0) != WAIT_OBJECT_0) {
-      core.tick();
+      broker.tick();
       Job job;
       {
         std::unique_lock lock(queue->mutex);
@@ -542,7 +446,9 @@ int wmain(int argc, wchar_t **argv) {
         continue;
       std::vector<uint8_t> result;
       try {
-        result = encodeBrokerSnapshot(core.process(job));
+        const auto frame = broker.process(job);
+        const auto bytes = frame.bytes();
+        result.assign(bytes.begin(), bytes.end());
       } catch (...) {
         job.client->live = false;
         job.client->wake.notify_one();
@@ -570,7 +476,7 @@ int wmain(int argc, wchar_t **argv) {
     }
     queue->wake.notify_all();
     acceptor.join();
-    if (!core.flush())
+    if (!broker.flush())
       throw std::runtime_error(
           "Dictionary flush did not finish; unsaved learning remains");
     return 0;

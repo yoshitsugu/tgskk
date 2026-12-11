@@ -23,12 +23,12 @@ struct ServerConfig {
 }
 
 #[repr(C)]
-struct ServiceStatus {
-    ai: u32,
-    diagnostic: *const c_char,
+pub(super) struct ServiceStatus {
+    pub(super) ai: u32,
+    pub(super) diagnostic: *const c_char,
 }
 
-struct TgskkBrokerServices {
+pub(super) struct TgskkBrokerServices {
     ai: *mut TgskkZenz,
     server: *mut TgskkSkkserv,
     diagnostic: CString,
@@ -117,7 +117,7 @@ unsafe extern "C" fn tgskk_broker_services_free(services: *mut TgskkBrokerServic
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_services_attach(
+pub(super) unsafe extern "C" fn tgskk_broker_services_attach(
     services: *const TgskkBrokerServices,
     session: *mut TgskkSession,
 ) {
@@ -130,7 +130,7 @@ unsafe extern "C" fn tgskk_broker_services_attach(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_services_status(
+pub(super) unsafe extern "C" fn tgskk_broker_services_status(
     services: *mut TgskkBrokerServices,
 ) -> ServiceStatus {
     let Some(services) = (unsafe { services.as_mut() }) else {

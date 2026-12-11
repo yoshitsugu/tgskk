@@ -260,6 +260,38 @@ impl Snapshot<'_> {
 }
 
 impl<'a> Snapshot<'a> {
+    #[must_use]
+    pub fn failure(sequence: u64, epoch: u64, error: &'a str) -> Self {
+        Self {
+            sequence,
+            epoch,
+            generation: 0,
+            processed_keys: 0,
+            failed: true,
+            flags: 0,
+            selected: 0,
+            count: 0,
+            start: 0,
+            mode: 0,
+            ai: 3,
+            persistence: 0,
+            committed: "",
+            preedit: "",
+            label: "",
+            error,
+            eligibility: [0; 32],
+            candidates: Vec::new(),
+        }
+    }
+
+    #[must_use]
+    pub fn deferred(sequence: u64, epoch: u64) -> Self {
+        Self {
+            flags: RELOAD_DEFERRED,
+            ..Self::failure(sequence, epoch, "")
+        }
+    }
+
     pub fn decode(bytes: &'a [u8], inline_candidates: u32) -> Result<Self, Error> {
         let mut reader = Reader::new(bytes)?;
         let sequence = reader.u64()?;

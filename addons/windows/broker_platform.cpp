@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "broker_platform.h"
+#include "tgskk-broker-core.h"
 #include <algorithm>
 #include <bcrypt.h>
 #include <fstream>
@@ -423,9 +424,11 @@ static Config parseConfig(const std::wstring &directory,
         c.model = shared.wstring();
     }
   }
-  c.fingerprint = hash(configuration + c.server + "\n" + utf8(c.dictionary) +
-                       utf8(c.worker) + utf8(c.model) + utf8(c.helper) +
-                       utf8(c.userDictionary));
+  const auto settings = configuration + c.server + "\n" + utf8(c.dictionary) +
+                        utf8(c.worker) + utf8(c.model) + utf8(c.helper) +
+                        utf8(c.userDictionary);
+  c.fingerprint = tgskk_broker_settings_fingerprint(
+      {reinterpret_cast<const uint8_t *>(settings.data()), settings.size()});
   return c;
 }
 Config Config::load(const std::wstring &directory,

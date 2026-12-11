@@ -60,12 +60,19 @@ impl BrokerSession {
         }
     }
 
-    pub fn finish_key(&mut self, old_reading: &str, pending_reading: Option<&str>, now: u64) {
+    #[must_use]
+    pub fn continues_lookup(&self, old_reading: &str) -> bool {
+        self.pending
+            .as_ref()
+            .is_some_and(|lookup| lookup.reading == old_reading)
+    }
+
+    pub fn finish_key(&mut self, continues: bool, pending_reading: Option<&str>, now: u64) {
         if let Some(reading) = pending_reading {
             let since = self
                 .pending
                 .as_ref()
-                .filter(|lookup| lookup.reading == old_reading)
+                .filter(|_| continues)
                 .map_or(now, |lookup| lookup.since);
             if since == 0 {
                 self.pending = None;
@@ -105,15 +112,19 @@ mod tests {
 
     const SPACE: u32 = b' ' as u32;
 
+    fn finish_key(state: &mut BrokerSession, before: &str, after: Option<&str>, now: u64) {
+        state.finish_key(state.continues_lookup(before), after, now);
+    }
+
     #[test]
     fn pending_lookup_keeps_its_start_until_the_reading_changes() {
         let mut state = BrokerSession::default();
-        state.finish_key("▽か", Some("▽か"), 100);
-        state.finish_key("▽か", Some("▽か"), 900);
+        finish_key(&mut state, "▽か", Some("▽か"), 100);
+        finish_key(&mut state, "▽か", Some("▽か"), 900);
         assert!(state.key_policy(ACTIVE | NETWORK, SPACE, 0, 3_099).network);
         assert!(!state.key_policy(ACTIVE | NETWORK, SPACE, 0, 3_100).network);
 
-        state.finish_key("▽かく", Some("▽かく"), 3_000);
+        finish_key(&mut state, "▽かく", Some("▽かく"), 3_000);
         assert!(state.key_policy(ACTIVE | NETWORK, SPACE, 0, 5_999).network);
         assert!(!state.key_policy(ACTIVE | NETWORK, SPACE, 0, 6_000).network);
     }
@@ -121,7 +132,7 @@ mod tests {
     #[test]
     fn plain_shift_space_cancels_pending_lookup() {
         let mut state = BrokerSession::default();
-        state.finish_key("", Some("▽か"), 100);
+        finish_key(&mut state, "", Some("▽か"), 100);
         let permissions = ACTIVE | NETWORK;
         assert_eq!(
             state.key_policy(permissions, SPACE, SHIFT, 101),
@@ -145,7 +156,7 @@ mod tests {
                 .network
         );
 
-        state.finish_key("▽か", None, 3_101);
+        finish_key(&mut state, "▽か", None, 3_101);
         assert!(!state.pending());
         assert!(state.key_policy(permissions, SPACE, SHIFT, 3_102).network);
     }
@@ -165,10 +176,10 @@ mod tests {
     #[test]
     fn zero_start_does_not_mark_lookup_pending() {
         let mut state = BrokerSession::default();
-        state.finish_key("", Some("▽か"), 0);
+        finish_key(&mut state, "", Some("▽か"), 0);
         assert!(!state.pending());
-        state.finish_key("▽か", Some("▽か"), 123);
-        state.finish_key("▽か", Some("▽か"), 0);
+        finish_key(&mut state, "▽か", Some("▽か"), 123);
+        finish_key(&mut state, "▽か", Some("▽か"), 0);
         assert!(state.pending());
     }
 
@@ -182,7 +193,7 @@ mod tests {
         assert!(!state.can_select(1, true, 1, 1));
         assert_eq!(state.generation(), 1);
 
-        state.finish_key("", Some("▽か"), 100);
+        finish_key(&mut state, "", Some("▽か"), 100);
         assert!(!state.can_select(1, true, 0, 1));
         assert!(state.can_select(2, true, 0, 1));
         state.advance_generation();

@@ -200,7 +200,7 @@ unsafe extern "C" fn tgskk_saver_tick(saver: *mut TgskkSaver, error: *mut *mut c
     unsafe { u8::from(report(error, || saver.as_mut().ok_or("Saver is NULL")?.tick()).is_some()) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_saver_idle(saver: *const TgskkSaver) -> u8 {
+pub(super) unsafe extern "C" fn tgskk_saver_idle(saver: *const TgskkSaver) -> u8 {
     u8::from(unsafe { saver.as_ref() }.is_some_and(TgskkSaver::idle))
 }
 #[unsafe(no_mangle)]
@@ -212,14 +212,14 @@ pub(super) unsafe extern "C" fn tgskk_saver_free(saver: *mut TgskkSaver) {
 
 #[cfg(windows)]
 #[repr(C)]
-struct BrokerSaveStatus {
-    status: u32,
-    error: *const c_char,
+pub(super) struct BrokerSaveStatus {
+    pub(super) status: u32,
+    pub(super) error: *const c_char,
 }
 
 #[cfg(any(windows, test))]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_save_tick(
+pub(super) unsafe extern "C" fn tgskk_broker_save_tick(
     saver: *mut TgskkSaver,
     force: u8,
     last_input: u64,
@@ -239,7 +239,9 @@ unsafe extern "C" fn tgskk_broker_save_tick(
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_save_status(saver: *const TgskkSaver) -> BrokerSaveStatus {
+pub(super) unsafe extern "C" fn tgskk_broker_save_status(
+    saver: *const TgskkSaver,
+) -> BrokerSaveStatus {
     let Some(saver) = (unsafe { saver.as_ref() }) else {
         return BrokerSaveStatus {
             status: 3,
@@ -254,7 +256,7 @@ unsafe extern "C" fn tgskk_broker_save_status(saver: *const TgskkSaver) -> Broke
 
 #[cfg(windows)]
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_save_can_release(saver: *const TgskkSaver) -> u8 {
+pub(super) unsafe extern "C" fn tgskk_broker_save_can_release(saver: *const TgskkSaver) -> u8 {
     u8::from(
         unsafe { saver.as_ref() }
             .is_none_or(|saver| saver.broker.error.as_bytes().is_empty() && saver.idle()),
