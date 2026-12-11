@@ -1218,7 +1218,7 @@ fn step_ibus(cpp: &mut CppIbus, abi: &Abi, op: IbusOp) -> bool {
         IbusOp::Unconsumed => {
             cpp.unconsumed();
             // A real key with consumed == 0 revokes the network permission
-            // inside session_action before the adapter forgets the text, so
+            // inside TgskkSession::act before the adapter forgets the text, so
             // start a permitted network state and let the key path clear it.
             ibus_context(
                 abi,
@@ -1551,7 +1551,7 @@ fn unconsumed_key_revokes_network_and_disables_ai() {
     );
 
     // A release is unconsumed: no composition change, and the key path revokes
-    // the network permission inside session_action. The IBus grid sends only
+    // the network permission inside TgskkSession::act. The IBus grid sends only
     // forget afterwards, so this case exercises the key itself.
     let view = unsafe { crate::tgskk_session_key(abi.session, u32::from(b'a'), 0, 1) };
     assert!(!view.is_null());

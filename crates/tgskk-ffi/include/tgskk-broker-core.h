@@ -81,8 +81,7 @@ const char *tgskk_broker_core_begin_key(TgskkBrokerCore *core, uint64_t id,
 TgskkBrokerKeyResult tgskk_broker_core_key(TgskkBrokerCore *core, uint64_t id,
                                            const TgskkBrokerRequest *request,
                                            uint64_t now);
-TgskkBrokerFrame tgskk_broker_core_reply(const TgskkBrokerCore *core,
-                                         uint64_t id,
+TgskkBrokerFrame tgskk_broker_core_reply(TgskkBrokerCore *core, uint64_t id,
                                          const TgskkBrokerRequest *request,
                                          TgskkBrokerKeyResult key,
                                          uint64_t now);

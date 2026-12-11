@@ -38,32 +38,83 @@ unsafe extern "C" fn tgskk_session_may_process(
     keysym: u32,
     modifiers: u32,
 ) -> i8 {
-    let Some(session) = (unsafe { session.as_mut() }) else {
-        return -1;
-    };
-    if session.poisoned {
-        return -1;
-    }
-    if let Ok(value) = catch_unwind(AssertUnwindSafe(|| {
-        session
-            .input
-            .may_process(&CskkKeyEvent::from_fcitx_keyevent(keysym, modifiers, false))
-    })) {
-        i8::from(value)
-    } else {
-        session.poisoned = true;
-        session.error = diagnostic(PANIC_DIAGNOSTIC);
-        -1
-    }
+    unsafe { session.as_mut() }
+        .and_then(|session| session.may_process(keysym, modifiers))
+        .map_or(-1, i8::from)
 }
 
 struct TgskkZenz {
     worker: Worker,
 }
 
+impl TgskkZenz {
+    fn start(executable: &str, model: &str) -> Result<Self, String> {
+        let worker = Worker::start(executable.into(), model.into()).map_err(|e| e.to_string())?;
+        Ok(Self { worker })
+    }
+
+    fn take_error(&self) -> Option<CString> {
+        catch_unwind(AssertUnwindSafe(|| self.worker.take_error()))
+            .ok()
+            .flatten()
+            .map(|message| diagnostic(&message))
+    }
+}
+
 struct TgskkRuntime {
     dictionaries: Vec<Arc<CskkDictionary>>,
     base: Arc<CskkDictionary>,
+}
+
+impl TgskkRuntime {
+    fn prepend_readonly(&mut self, path: &str, encoding: &str) -> Result<(), String> {
+        let dictionary =
+            CskkDictionary::new_static_dict(path, encoding, true).map_err(|e| e.to_string())?;
+        #[allow(
+            clippy::arc_with_non_send_sync,
+            reason = "Dictionaries stay on their creating thread"
+        )]
+        self.dictionaries.insert(0, Arc::new(dictionary));
+        Ok(())
+    }
+}
+
+/// Owns a value the way the `tgskk_*_free` functions release one: a panic
+/// while dropping it is caught instead of unwinding into the C caller.
+#[cfg(any(windows, test))]
+struct Contained<T>(std::mem::ManuallyDrop<T>);
+
+#[cfg(any(windows, test))]
+impl<T> Contained<T> {
+    fn new(value: T) -> Self {
+        Self(std::mem::ManuallyDrop::new(value))
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<T> Drop for Contained<T> {
+    fn drop(&mut self) {
+        let value = &mut self.0;
+        let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
+            std::mem::ManuallyDrop::drop(value);
+        }));
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<T> std::ops::Deref for Contained<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+#[cfg(any(windows, test))]
+impl<T> std::ops::DerefMut for Contained<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        &mut self.0
+    }
 }
 
 #[repr(C)]
@@ -109,6 +160,12 @@ struct TgskkSession {
 }
 
 impl TgskkSession {
+    fn open(runtime: &TgskkRuntime) -> Result<Self, String> {
+        let input = InputSession::with_dictionaries(runtime.dictionaries.clone())
+            .map_err(|e| e.to_string())?;
+        Self::new(input)
+    }
+
     fn new(input: InputSession) -> Result<Self, String> {
         let mut session = Self {
             input,
@@ -186,6 +243,145 @@ impl TgskkSession {
     }
 }
 
+impl TgskkSession {
+    /// The current view, or `None` once the session is poisoned.
+    fn view(&self) -> Option<&TgskkView> {
+        (!self.poisoned).then_some(&self.view)
+    }
+
+    /// Runs `action` and updates the view. A failure or panic poisons the
+    /// session and leaves its message in `error`.
+    fn act(&mut self, action: impl FnOnce(&mut Self) -> InputOutcome) -> Option<&TgskkView> {
+        if self.poisoned {
+            return None;
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            self.lookup_pending.set(false);
+            let outcome = action(self);
+            if !outcome.consumed {
+                self.network_allowed.set(false);
+            }
+            self.update(outcome)?;
+            if let Some(assistance) = &self.assistance {
+                assistance.prefetch(&self.input);
+            }
+            Ok(())
+        }))
+        .unwrap_or_else(|_| Err(PANIC_DIAGNOSTIC.to_owned()));
+        match result {
+            Ok(()) => Some(&self.view),
+            Err(message) => {
+                self.poisoned = true;
+                self.error = diagnostic(&message);
+                None
+            }
+        }
+    }
+
+    fn key(&mut self, keysym: u32, modifiers: u32, release: bool) -> Option<&TgskkView> {
+        self.act(|session| {
+            session
+                .input
+                .process_key(&CskkKeyEvent::from_fcitx_keyevent(
+                    keysym, modifiers, release,
+                ))
+        })
+    }
+
+    /// Commits candidate `index`.
+    fn select(&mut self, index: usize) -> Option<&TgskkView> {
+        self.act(|session| session.input.confirm_candidate(index))
+    }
+
+    /// Moves the selection to candidate `index` without committing.
+    fn choose(&mut self, index: usize) -> Option<&TgskkView> {
+        self.act(|session| session.input.select_candidate(index))
+    }
+
+    fn reset(&mut self) -> Option<&TgskkView> {
+        self.act(|session| {
+            session.network_allowed.set(false);
+            if let Some(assistance) = &session.assistance {
+                assistance.reset();
+            }
+            empty_outcome(session.input.reset())
+        })
+    }
+
+    /// Sets the mode numbered as in `MODES`; an unknown number fails without
+    /// poisoning the session.
+    fn set_mode(&mut self, mode: u8) -> Option<&TgskkView> {
+        let &mode = MODES.get(usize::from(mode))?;
+        self.act(|session| session.input.set_input_mode(mode))
+    }
+
+    /// Whether the session would process the key, or `None` once poisoned.
+    fn may_process(&mut self, keysym: u32, modifiers: u32) -> Option<bool> {
+        if self.poisoned {
+            return None;
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            self.input
+                .may_process(&CskkKeyEvent::from_fcitx_keyevent(keysym, modifiers, false))
+        }));
+        if result.is_err() {
+            self.poisoned = true;
+            self.error = diagnostic(PANIC_DIAGNOSTIC);
+        }
+        result.ok()
+    }
+
+    /// Hands the surrounding text to the AI assistance. Returns false once the
+    /// session is poisoned.
+    fn set_context(&mut self, left: &str, right: &str, enabled: bool) -> bool {
+        if self.poisoned {
+            return false;
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            if let Some(assistance) = &self.assistance {
+                assistance.context(left, right, enabled);
+            }
+        }));
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result.is_ok()
+    }
+
+    fn set_zenz(&mut self, zenz: Option<&TgskkZenz>) -> bool {
+        if self.poisoned {
+            return false;
+        }
+        let result = catch_unwind(AssertUnwindSafe(|| {
+            if let Some(assistance) = self.assistance.take() {
+                assistance.reset();
+            }
+            self.input.set_conversion_provider(None);
+            if let Some(zenz) = zenz {
+                self.assistance = Some(Assistance::attach(&mut self.input, zenz.worker.clone()));
+                // Attach before the host text changes again: an unchanged
+                // surrounding text is not resent, so replay the last publication.
+                let (left, right, enabled) = &self.publication;
+                if let Some(assistance) = &self.assistance {
+                    assistance.context(left, right, *enabled);
+                }
+            }
+        }));
+        if result.is_err() {
+            self.poisoned = true;
+        }
+        result.is_ok()
+    }
+
+    fn set_defer_missing(&mut self, enabled: bool) -> bool {
+        if self.poisoned {
+            return false;
+        }
+        self.defer_missing.set(enabled);
+        true
+    }
+}
+
 fn empty_outcome(mode_change: Option<ModeChange>) -> InputOutcome {
     InputOutcome {
         consumed: false,
@@ -209,6 +405,11 @@ unsafe fn string_arg<'a>(value: *const c_char) -> Result<&'a str, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Runs `action`, turning a panic into an error.
+fn catch<T>(action: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(action)).unwrap_or_else(|_| Err("Rust panic in tgskk".to_owned()))
+}
+
 unsafe fn report<T>(
     error: *mut *mut c_char,
     action: impl FnOnce() -> Result<T, String>,
@@ -216,9 +417,7 @@ unsafe fn report<T>(
     if !error.is_null() {
         unsafe { *error = ptr::null_mut() };
     }
-    let result = catch_unwind(AssertUnwindSafe(action))
-        .unwrap_or_else(|_| Err("Rust panic in tgskk".to_owned()));
-    match result {
+    match catch(action) {
         Ok(value) => Some(value),
         Err(message) => {
             if !error.is_null() {
@@ -237,9 +436,8 @@ unsafe extern "C" fn tgskk_zenz_new(
 ) -> *mut TgskkZenz {
     unsafe {
         report(error, || {
-            let worker = Worker::start(string_arg(executable)?.into(), string_arg(model)?.into())
-                .map_err(|e| e.to_string())?;
-            Ok(Box::into_raw(Box::new(TgskkZenz { worker })))
+            TgskkZenz::start(string_arg(executable)?, string_arg(model)?)
+                .map(|zenz| Box::into_raw(Box::new(zenz)))
         })
         .unwrap_or(ptr::null_mut())
     }
@@ -256,44 +454,18 @@ unsafe extern "C" fn tgskk_zenz_status(zenz: *const TgskkZenz) -> u8 {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_zenz_take_error(zenz: *const TgskkZenz) -> *mut c_char {
-    catch_unwind(AssertUnwindSafe(|| {
-        unsafe { zenz.as_ref() }
-            .and_then(|z| z.worker.take_error())
-            .map_or(ptr::null_mut(), |message| diagnostic(&message).into_raw())
-    }))
-    .unwrap_or(ptr::null_mut())
+    unsafe { zenz.as_ref() }
+        .and_then(TgskkZenz::take_error)
+        .map_or(ptr::null_mut(), CString::into_raw)
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_set_zenz(
     session: *mut TgskkSession,
     zenz: *const TgskkZenz,
 ) -> u8 {
-    let Some(session) = (unsafe { session.as_mut() }) else {
-        return 0;
-    };
-    if session.poisoned {
-        return 0;
-    }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        if let Some(assistance) = session.assistance.take() {
-            assistance.reset();
-        }
-        session.input.set_conversion_provider(None);
-        if let Some(zenz) = unsafe { zenz.as_ref() } {
-            session.assistance = Some(Assistance::attach(&mut session.input, zenz.worker.clone()));
-            // Attach before the host text changes again: an unchanged
-            // surrounding text is not resent, so replay the last publication.
-            let (left, right, enabled) = &session.publication;
-            if let Some(assistance) = &session.assistance {
-                assistance.context(left, right, *enabled);
-            }
-        }
-    }));
-    if result.is_err() {
-        session.poisoned = true;
-        return 0;
-    }
-    1
+    unsafe { session.as_mut() }.map_or(0, |session| {
+        u8::from(session.set_zenz(unsafe { zenz.as_ref() }))
+    })
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_context(
@@ -302,31 +474,18 @@ unsafe extern "C" fn tgskk_session_context(
     right: *const c_char,
     enabled: u8,
 ) -> u8 {
-    let Some(session) = (unsafe { session.as_mut() }) else {
+    let Some(session) = (unsafe { session.as_mut() }).filter(|session| !session.poisoned) else {
         return 0;
     };
-    if session.poisoned {
-        return 0;
-    }
-    let result = catch_unwind(AssertUnwindSafe(|| -> Result<(), String> {
-        let (left, right) = if enabled == 0 {
-            ("", "")
-        } else {
-            unsafe { (string_arg(left)?, string_arg(right)?) }
-        };
-        if let Some(assistance) = &session.assistance {
-            assistance.context(left, right, enabled != 0);
-        }
-        Ok(())
-    }));
-    match result {
-        Ok(Ok(())) => 1,
-        Ok(Err(message)) => {
+    let texts = if enabled == 0 {
+        Ok(("", ""))
+    } else {
+        unsafe { string_arg(left).and_then(|left| Ok((left, string_arg(right)?))) }
+    };
+    match texts {
+        Ok((left, right)) => u8::from(session.set_context(left, right, enabled != 0)),
+        Err(message) => {
             session.error = diagnostic(&message);
-            0
-        }
-        Err(_) => {
-            session.poisoned = true;
             0
         }
     }
@@ -341,44 +500,60 @@ unsafe extern "C" fn tgskk_runtime_new(
 ) -> *mut TgskkRuntime {
     unsafe {
         report(error, || {
-            let path = string_arg(dictionary)?;
-            let encoding = string_arg(encoding)?;
-            if !encoding.eq_ignore_ascii_case("utf-8") && !encoding.eq_ignore_ascii_case("euc-jp") {
-                return Err("Dictionary encoding must be utf-8 or euc-jp".to_owned());
-            }
-            let dictionary =
-                CskkDictionary::new_static_dict(path, encoding, true).map_err(|e| e.to_string())?;
-            let mut dictionaries = Vec::new();
-            if !user_dictionary.is_null() {
-                let user_path = string_arg(user_dictionary)?;
-                match std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(user_path)
-                {
-                    Ok(mut file) => file
-                        .write_all(b";; okuri-ari entries.\n;; okuri-nasi entries.\n")
-                        .map_err(|e| e.to_string())?,
-                    Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                    Err(error) => return Err(error.to_string()),
-                }
-                let user = CskkDictionary::new_user_dict(user_path, "utf-8", true)
-                    .map_err(|e| e.to_string())?;
-                #[allow(
-                    clippy::arc_with_non_send_sync,
-                    reason = "CSKK dictionaries stay on the input thread"
-                )]
-                dictionaries.push(Arc::new(user));
-            }
-            #[allow(
-                clippy::arc_with_non_send_sync,
-                reason = "CSKK dictionaries stay on the input thread"
-            )]
-            let base = Arc::new(dictionary);
-            dictionaries.push(base.clone());
-            Ok(Box::into_raw(Box::new(TgskkRuntime { dictionaries, base })))
+            open_runtime(dictionary, encoding, user_dictionary)
+                .map(|runtime| Box::into_raw(Box::new(runtime)))
         })
         .unwrap_or(ptr::null_mut())
+    }
+}
+
+/// Opens the dictionaries named by C strings, in the order and with the errors
+/// of `tgskk_runtime_new`.
+unsafe fn open_runtime(
+    dictionary: *const c_char,
+    encoding: *const c_char,
+    user_dictionary: *const c_char,
+) -> Result<TgskkRuntime, String> {
+    let path = unsafe { string_arg(dictionary)? };
+    let encoding = dictionary_encoding(unsafe { string_arg(encoding)? })?;
+    let dictionary =
+        CskkDictionary::new_static_dict(path, encoding, true).map_err(|e| e.to_string())?;
+    let mut dictionaries = Vec::new();
+    if !user_dictionary.is_null() {
+        let user_path = unsafe { string_arg(user_dictionary)? };
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(user_path)
+        {
+            Ok(mut file) => file
+                .write_all(b";; okuri-ari entries.\n;; okuri-nasi entries.\n")
+                .map_err(|e| e.to_string())?,
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(error.to_string()),
+        }
+        let user =
+            CskkDictionary::new_user_dict(user_path, "utf-8", true).map_err(|e| e.to_string())?;
+        #[allow(
+            clippy::arc_with_non_send_sync,
+            reason = "CSKK dictionaries stay on the input thread"
+        )]
+        dictionaries.push(Arc::new(user));
+    }
+    #[allow(
+        clippy::arc_with_non_send_sync,
+        reason = "CSKK dictionaries stay on the input thread"
+    )]
+    let base = Arc::new(dictionary);
+    dictionaries.push(base.clone());
+    Ok(TgskkRuntime { dictionaries, base })
+}
+
+fn dictionary_encoding(encoding: &str) -> Result<&str, String> {
+    if encoding.eq_ignore_ascii_case("utf-8") || encoding.eq_ignore_ascii_case("euc-jp") {
+        Ok(encoding)
+    } else {
+        Err("Dictionary encoding must be utf-8 or euc-jp".to_owned())
     }
 }
 
@@ -392,28 +567,36 @@ unsafe extern "C" fn tgskk_runtime_with_dictionary(
     unsafe {
         report(error, || {
             let runtime = runtime.as_ref().ok_or("Runtime is NULL")?;
-            let encoding = string_arg(encoding)?;
-            if !encoding.eq_ignore_ascii_case("utf-8") && !encoding.eq_ignore_ascii_case("euc-jp") {
-                return Err("Dictionary encoding must be utf-8 or euc-jp".to_owned());
-            }
-            let base = CskkDictionary::new_static_dict(string_arg(dictionary)?, encoding, true)
-                .map_err(|e| e.to_string())?;
-            let mut dictionaries: Vec<_> = runtime
-                .dictionaries
-                .iter()
-                .filter(|dictionary| !Arc::ptr_eq(dictionary, &runtime.base))
-                .cloned()
-                .collect();
-            #[allow(
-                clippy::arc_with_non_send_sync,
-                reason = "Dictionaries stay on the owner thread"
-            )]
-            let base = Arc::new(base);
-            dictionaries.push(base.clone());
-            Ok(Box::into_raw(Box::new(TgskkRuntime { dictionaries, base })))
+            runtime_with_dictionary(runtime, dictionary, encoding)
+                .map(|runtime| Box::into_raw(Box::new(runtime)))
         })
         .unwrap_or(ptr::null_mut())
     }
+}
+
+/// `runtime` with its base dictionary replaced by the one named by C strings,
+/// in the order and with the errors of `tgskk_runtime_with_dictionary`.
+unsafe fn runtime_with_dictionary(
+    runtime: &TgskkRuntime,
+    dictionary: *const c_char,
+    encoding: *const c_char,
+) -> Result<TgskkRuntime, String> {
+    let encoding = dictionary_encoding(unsafe { string_arg(encoding)? })?;
+    let base = CskkDictionary::new_static_dict(unsafe { string_arg(dictionary)? }, encoding, true)
+        .map_err(|e| e.to_string())?;
+    let mut dictionaries: Vec<_> = runtime
+        .dictionaries
+        .iter()
+        .filter(|dictionary| !Arc::ptr_eq(dictionary, &runtime.base))
+        .cloned()
+        .collect();
+    #[allow(
+        clippy::arc_with_non_send_sync,
+        reason = "Dictionaries stay on the owner thread"
+    )]
+    let base = Arc::new(base);
+    dictionaries.push(base.clone());
+    Ok(TgskkRuntime { dictionaries, base })
 }
 
 #[unsafe(no_mangle)]
@@ -454,9 +637,7 @@ unsafe extern "C" fn tgskk_session_new(
     unsafe {
         report(error, || {
             let runtime = runtime.as_ref().ok_or("Runtime is NULL")?;
-            let input = InputSession::with_dictionaries(runtime.dictionaries.clone())
-                .map_err(|e| e.to_string())?;
-            Ok(Box::into_raw(Box::new(TgskkSession::new(input)?)))
+            TgskkSession::open(runtime).map(|session| Box::into_raw(Box::new(session)))
         })
         .unwrap_or(ptr::null_mut())
     }
@@ -469,44 +650,14 @@ unsafe extern "C" fn tgskk_session_free(session: *mut TgskkSession) {
     }
 }
 
-unsafe fn session_call(
+/// The view pointer the C ABI returns for a session call.
+unsafe fn view_ptr(
     session: *mut TgskkSession,
-    action: impl FnOnce(&mut InputSession) -> InputOutcome,
+    call: impl FnOnce(&mut TgskkSession) -> Option<&TgskkView>,
 ) -> *const TgskkView {
-    unsafe { session_action(session, |s| action(&mut s.input)) }
-}
-
-unsafe fn session_action(
-    session: *mut TgskkSession,
-    action: impl FnOnce(&mut TgskkSession) -> InputOutcome,
-) -> *const TgskkView {
-    let Some(session) = (unsafe { session.as_mut() }) else {
-        return ptr::null();
-    };
-    if session.poisoned {
-        return ptr::null();
-    }
-    let result = catch_unwind(AssertUnwindSafe(|| {
-        session.lookup_pending.set(false);
-        let outcome = action(session);
-        if !outcome.consumed {
-            session.network_allowed.set(false);
-        }
-        session.update(outcome)?;
-        if let Some(assistance) = &session.assistance {
-            assistance.prefetch(&session.input);
-        }
-        Ok(())
-    }))
-    .unwrap_or_else(|_| Err(PANIC_DIAGNOSTIC.to_owned()));
-    match result {
-        Ok(()) => &raw const session.view,
-        Err(message) => {
-            session.poisoned = true;
-            session.error = diagnostic(&message);
-            ptr::null()
-        }
-    }
+    unsafe { session.as_mut() }
+        .and_then(call)
+        .map_or(ptr::null(), ptr::from_ref)
 }
 
 #[unsafe(no_mangle)]
@@ -517,12 +668,8 @@ unsafe extern "C" fn tgskk_session_key(
     release: u8,
 ) -> *const TgskkView {
     unsafe {
-        session_call(session, |input| {
-            input.process_key(&CskkKeyEvent::from_fcitx_keyevent(
-                keysym,
-                modifiers,
-                release != 0,
-            ))
+        view_ptr(session, |session| {
+            session.key(keysym, modifiers, release != 0)
         })
     }
 }
@@ -532,7 +679,7 @@ unsafe extern "C" fn tgskk_session_select(
     session: *mut TgskkSession,
     index: usize,
 ) -> *const TgskkView {
-    unsafe { session_call(session, |input| input.confirm_candidate(index)) }
+    unsafe { view_ptr(session, |session| session.select(index)) }
 }
 
 #[unsafe(no_mangle)]
@@ -540,27 +687,19 @@ unsafe extern "C" fn tgskk_session_choose(
     session: *mut TgskkSession,
     index: usize,
 ) -> *const TgskkView {
-    unsafe { session_call(session, |input| input.select_candidate(index)) }
+    unsafe { view_ptr(session, |session| session.choose(index)) }
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_reset(session: *mut TgskkSession) -> *const TgskkView {
-    unsafe {
-        session_action(session, |session| {
-            session.network_allowed.set(false);
-            if let Some(assistance) = &session.assistance {
-                assistance.reset();
-            }
-            empty_outcome(session.input.reset())
-        })
-    }
+    unsafe { view_ptr(session, TgskkSession::reset) }
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_view(session: *const TgskkSession) -> *const TgskkView {
     unsafe { session.as_ref() }
-        .filter(|s| !s.poisoned)
-        .map_or(ptr::null(), |s| &raw const s.view)
+        .and_then(TgskkSession::view)
+        .map_or(ptr::null(), ptr::from_ref)
 }
 
 #[unsafe(no_mangle)]
@@ -596,10 +735,7 @@ unsafe extern "C" fn tgskk_session_set_mode(
     session: *mut TgskkSession,
     mode: u8,
 ) -> *const TgskkView {
-    let Some(&mode) = MODES.get(usize::from(mode)) else {
-        return ptr::null();
-    };
-    unsafe { session_call(session, |input| input.set_input_mode(mode)) }
+    unsafe { view_ptr(session, |session| session.set_mode(mode)) }
 }
 
 /// Mode numbers of `tgskk_session_set_mode` and `tgskk_broker_mode_from_label`.
@@ -625,11 +761,9 @@ fn mode_number(label: &[u8]) -> u8 {
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_defer_missing(session: *mut TgskkSession, enabled: u8) -> u8 {
-    let Some(session) = (unsafe { session.as_mut() }).filter(|s| !s.poisoned) else {
-        return 0;
-    };
-    session.defer_missing.set(enabled != 0);
-    1
+    unsafe { session.as_mut() }.map_or(0, |session| {
+        u8::from(session.set_defer_missing(enabled != 0))
+    })
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_lookup_pending(session: *const TgskkSession) -> u8 {
@@ -649,15 +783,7 @@ unsafe extern "C" fn tgskk_runtime_prepend_readonly(
         u8::from(
             report(error, || {
                 let runtime = runtime.as_mut().ok_or("Runtime is NULL")?;
-                let dictionary =
-                    CskkDictionary::new_static_dict(string_arg(path)?, string_arg(encoding)?, true)
-                        .map_err(|e| e.to_string())?;
-                #[allow(
-                    clippy::arc_with_non_send_sync,
-                    reason = "Dictionaries stay on their creating thread"
-                )]
-                runtime.dictionaries.insert(0, Arc::new(dictionary));
-                Ok(())
+                runtime.prepend_readonly(string_arg(path)?, string_arg(encoding)?)
             })
             .is_some(),
         )
@@ -1062,7 +1188,11 @@ mod tests {
     fn panic_is_contained_and_poisoned_session_cannot_be_reused() {
         let fixture = Fixture::new();
         unsafe {
-            assert!(session_call(fixture.session, |_| panic!("injected failure")).is_null());
+            assert!(
+                (*fixture.session)
+                    .act(|_| panic!("injected failure"))
+                    .is_none()
+            );
             assert!(message(tgskk_session_error(fixture.session)).contains("Rust panic"));
             assert!(tgskk_session_key(fixture.session, 97, 0, 0).is_null());
             assert!(tgskk_session_view(fixture.session).is_null());

@@ -64,7 +64,7 @@ pub(super) struct TgskkSaver {
     pending: bool,
 }
 impl TgskkSaver {
-    fn idle(&self) -> bool {
+    pub(super) fn idle(&self) -> bool {
         !self.pending
             && self
                 .dictionaries
@@ -117,80 +117,87 @@ impl Drop for TgskkSaver {
         }
     }
 }
-#[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_runtime_saver_new(
-    runtime: *const TgskkRuntime,
-    error: *mut *mut c_char,
-) -> *mut TgskkSaver {
-    unsafe {
-        report(error, || {
-            let runtime = runtime.as_ref().ok_or("Runtime is NULL")?;
-            let mut dictionaries: Vec<Arc<CskkDictionary>> = Vec::new();
-            let mut seeds = Vec::new();
-            for dictionary in &runtime.dictionaries {
-                match dictionary.start_save_stream() {
-                    Ok(Some(seed)) => {
-                        dictionaries.push(dictionary.clone());
-                        seeds.push(seed);
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        for dictionary in &dictionaries {
-                            dictionary.stop_save_stream();
-                        }
-                        return Err(error.to_string());
-                    }
+impl TgskkSaver {
+    /// Starts the writer for the runtime's writable dictionaries.
+    pub(super) fn new(runtime: &TgskkRuntime) -> Result<Self, String> {
+        let mut dictionaries: Vec<Arc<CskkDictionary>> = Vec::new();
+        let mut seeds = Vec::new();
+        for dictionary in &runtime.dictionaries {
+            match dictionary.start_save_stream() {
+                Ok(Some(seed)) => {
+                    dictionaries.push(dictionary.clone());
+                    seeds.push(seed);
                 }
-            }
-            let (commands, receive) = mpsc::sync_channel(1);
-            let (send, completed) = mpsc::sync_channel(1);
-            let worker = std::thread::Builder::new()
-                .name("tgskk-dictionary-writer".into())
-                .spawn(move || {
-                    #[expect(clippy::redundant_closure_for_method_calls, reason = "The seed type is not re-exported by tgskk-core, so its method cannot be named here.")]
-                    let mut writers: Vec<_> = seeds.into_iter().map(|seed| seed.writer()).collect();
-                    while let Ok(command) = receive.recv() {
-                        let Command::Save(updates) = command else {
-                            break;
-                        };
-                        let mut result = Completed {
-                            saved: Vec::new(),
-                            errors: Vec::new(),
-                        };
-                        for (index, (writer, updates)) in
-                            writers.iter_mut().zip(updates).enumerate()
-                        {
-                            if let Some(updates) = updates {
-                                let version = updates.version();
-                                match writer.apply_and_save(updates) {
-                                    Ok(()) => result.saved.push((index, version)),
-                                    Err(error) => result.errors.push(error.to_string()),
-                                }
-                            }
-                        }
-                        if send.send(result).is_err() {
-                            break;
-                        }
-                    }
-                });
-            let worker = match worker {
-                Ok(worker) => worker,
+                Ok(None) => {}
                 Err(error) => {
                     for dictionary in &dictionaries {
                         dictionary.stop_save_stream();
                     }
                     return Err(error.to_string());
                 }
-            };
-            Ok(Box::into_raw(Box::new(TgskkSaver {
-                #[cfg(any(windows, test))]
-                broker: BrokerSave::default(),
-                dictionaries,
-                commands,
-                completed,
-                worker: Some(worker),
-                pending: false,
-            })))
+            }
+        }
+        let (commands, receive) = mpsc::sync_channel(1);
+        let (send, completed) = mpsc::sync_channel(1);
+        let worker = std::thread::Builder::new()
+            .name("tgskk-dictionary-writer".into())
+            .spawn(move || {
+                #[expect(clippy::redundant_closure_for_method_calls, reason = "The seed type is not re-exported by tgskk-core, so its method cannot be named here.")]
+                let mut writers: Vec<_> = seeds.into_iter().map(|seed| seed.writer()).collect();
+                while let Ok(command) = receive.recv() {
+                    let Command::Save(updates) = command else {
+                        break;
+                    };
+                    let mut result = Completed {
+                        saved: Vec::new(),
+                        errors: Vec::new(),
+                    };
+                    for (index, (writer, updates)) in
+                        writers.iter_mut().zip(updates).enumerate()
+                    {
+                        if let Some(updates) = updates {
+                            let version = updates.version();
+                            match writer.apply_and_save(updates) {
+                                Ok(()) => result.saved.push((index, version)),
+                                Err(error) => result.errors.push(error.to_string()),
+                            }
+                        }
+                    }
+                    if send.send(result).is_err() {
+                        break;
+                    }
+                }
+            });
+        let worker = match worker {
+            Ok(worker) => worker,
+            Err(error) => {
+                for dictionary in &dictionaries {
+                    dictionary.stop_save_stream();
+                }
+                return Err(error.to_string());
+            }
+        };
+        Ok(Self {
+            #[cfg(any(windows, test))]
+            broker: BrokerSave::default(),
+            dictionaries,
+            commands,
+            completed,
+            worker: Some(worker),
+            pending: false,
+        })
+    }
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_runtime_saver_new(
+    runtime: *const TgskkRuntime,
+    error: *mut *mut c_char,
+) -> *mut TgskkSaver {
+    unsafe {
+        report(error, || {
+            let runtime = runtime.as_ref().ok_or("Runtime is NULL")?;
+            TgskkSaver::new(runtime).map(|saver| Box::into_raw(Box::new(saver)))
         })
     }
     .unwrap_or(ptr::null_mut())
@@ -200,11 +207,11 @@ unsafe extern "C" fn tgskk_saver_tick(saver: *mut TgskkSaver, error: *mut *mut c
     unsafe { u8::from(report(error, || saver.as_mut().ok_or("Saver is NULL")?.tick()).is_some()) }
 }
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_saver_idle(saver: *const TgskkSaver) -> u8 {
+unsafe extern "C" fn tgskk_saver_idle(saver: *const TgskkSaver) -> u8 {
     u8::from(unsafe { saver.as_ref() }.is_some_and(TgskkSaver::idle))
 }
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_saver_free(saver: *mut TgskkSaver) {
+unsafe extern "C" fn tgskk_saver_free(saver: *mut TgskkSaver) {
     if !saver.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe { drop(Box::from_raw(saver)) }));
     }
@@ -212,55 +219,62 @@ pub(super) unsafe extern "C" fn tgskk_saver_free(saver: *mut TgskkSaver) {
 
 #[cfg(any(windows, test))]
 #[repr(C)]
-pub(super) struct BrokerSaveStatus {
-    pub(super) status: u32,
-    pub(super) error: *const c_char,
+struct BrokerSaveStatus {
+    status: u32,
+    error: *const c_char,
 }
 
 #[cfg(any(windows, test))]
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_broker_save_tick(
+unsafe extern "C" fn tgskk_broker_save_tick(
     saver: *mut TgskkSaver,
     force: u8,
     last_input: u64,
     now: u64,
 ) {
-    let Some(saver) = (unsafe { saver.as_mut() }) else {
-        return;
-    };
-    if !saver.broker.start(force != 0, last_input, now) {
-        return;
+    if let Some(saver) = unsafe { saver.as_mut() } {
+        saver.broker_tick(force != 0, last_input, now);
     }
-    let result = catch_unwind(AssertUnwindSafe(|| saver.tick()))
-        .unwrap_or_else(|_| Err("Rust panic in tgskk".to_owned()));
-    let idle = result.is_ok() && saver.idle();
-    saver.broker.record(result, idle);
 }
 
 #[cfg(any(windows, test))]
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_broker_save_status(
-    saver: *const TgskkSaver,
-) -> BrokerSaveStatus {
-    let Some(saver) = (unsafe { saver.as_ref() }) else {
-        return BrokerSaveStatus {
-            status: 3,
-            error: c"".as_ptr(),
-        };
-    };
+unsafe extern "C" fn tgskk_broker_save_status(saver: *const TgskkSaver) -> BrokerSaveStatus {
+    let (status, error) = unsafe { saver.as_ref() }.map_or((3, c""), TgskkSaver::broker_status);
     BrokerSaveStatus {
-        status: saver.broker.status(|| saver.idle()),
-        error: saver.broker.error.as_ptr(),
+        status,
+        error: error.as_ptr(),
     }
 }
 
 #[cfg(any(windows, test))]
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_broker_save_can_release(saver: *const TgskkSaver) -> u8 {
-    u8::from(
-        unsafe { saver.as_ref() }
-            .is_none_or(|saver| saver.broker.error.as_bytes().is_empty() && saver.idle()),
-    )
+unsafe extern "C" fn tgskk_broker_save_can_release(saver: *const TgskkSaver) -> u8 {
+    u8::from(unsafe { saver.as_ref() }.is_none_or(TgskkSaver::can_release))
+}
+
+#[cfg(any(windows, test))]
+impl TgskkSaver {
+    /// Starts a save once a second has passed since the last input and the
+    /// last attempt, or at once when `force` is set.
+    pub(super) fn broker_tick(&mut self, force: bool, last_input: u64, now: u64) {
+        if !self.broker.start(force, last_input, now) {
+            return;
+        }
+        let result = super::catch(|| self.tick());
+        let idle = result.is_ok() && self.idle();
+        self.broker.record(result, idle);
+    }
+
+    /// The snapshot persistence status and the last save error.
+    pub(super) fn broker_status(&self) -> (u32, &std::ffi::CStr) {
+        (self.broker.status(|| self.idle()), &self.broker.error)
+    }
+
+    /// Whether the store can be released without losing learning.
+    pub(super) fn can_release(&self) -> bool {
+        self.broker.error.as_bytes().is_empty() && self.idle()
+    }
 }
 
 #[cfg(test)]

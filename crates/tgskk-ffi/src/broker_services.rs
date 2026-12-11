@@ -1,53 +1,101 @@
 use std::{
-    ffi::{CString, c_char},
+    ffi::{CStr, CString, c_char},
     ptr,
 };
 
 use super::{
-    TgskkSession, TgskkZenz, report,
-    skkserv::{
-        TgskkSkkserv, tgskk_session_set_skkserv, tgskk_skkserv_custom_new, tgskk_skkserv_free,
-        tgskk_skkserv_google_new, tgskk_skkserv_take_error,
-    },
-    tgskk_session_set_zenz, tgskk_zenz_free, tgskk_zenz_new, tgskk_zenz_status,
-    tgskk_zenz_take_error,
+    Contained, TgskkSession, TgskkZenz, catch, diagnostic, report,
+    skkserv::{TgskkSkkserv, custom_server, google_server},
+    string_arg,
 };
 
 #[repr(C)]
-struct ServerConfig {
-    helper: *const c_char,
-    host: *const c_char,
-    encoding: *const c_char,
-    server_kind: u32,
-    port: u16,
+pub(super) struct ServerConfig {
+    pub(super) helper: *const c_char,
+    pub(super) host: *const c_char,
+    pub(super) encoding: *const c_char,
+    pub(super) server_kind: u32,
+    pub(super) port: u16,
 }
 
 #[repr(C)]
-pub(super) struct ServiceStatus {
-    pub(super) ai: u32,
-    pub(super) diagnostic: *const c_char,
+struct ServiceStatus {
+    ai: u32,
+    diagnostic: *const c_char,
 }
 
 pub(super) struct TgskkBrokerServices {
-    ai: *mut TgskkZenz,
-    server: *mut TgskkSkkserv,
+    ai: Option<Contained<TgskkZenz>>,
+    server: Option<Contained<TgskkSkkserv>>,
     diagnostic: CString,
 }
 
 impl TgskkBrokerServices {
-    unsafe fn take_diagnostic(&mut self, error: *mut c_char) {
-        if !error.is_null() {
-            self.diagnostic = unsafe { CString::from_raw(error) };
+    /// Starts the AI worker when it is enabled; a failure only leaves a
+    /// diagnostic, because dictionary order keeps working without it.
+    unsafe fn start(ai_enabled: bool, worker: *const c_char, model: *const c_char) -> Self {
+        let mut services = Self {
+            ai: None,
+            server: None,
+            diagnostic: CString::default(),
+        };
+        if ai_enabled {
+            if worker.is_null() || model.is_null() {
+                c"AI worker or model is unavailable; dictionary order remains active"
+                    .clone_into(&mut services.diagnostic);
+            } else {
+                match catch(|| unsafe { TgskkZenz::start(string_arg(worker)?, string_arg(model)?) })
+                {
+                    Ok(ai) => services.ai = Some(Contained::new(ai)),
+                    Err(message) => services.diagnostic = diagnostic(&message),
+                }
+            }
         }
+        services
     }
-}
 
-impl Drop for TgskkBrokerServices {
-    fn drop(&mut self) {
-        unsafe {
-            tgskk_zenz_free(self.ai);
-            tgskk_skkserv_free(self.server);
+    /// Opens the configured dictionary server once. Returns false when one
+    /// is already open or the kind is unknown.
+    unsafe fn open_server(&mut self, config: &ServerConfig) -> bool {
+        if self.server.is_some() {
+            return false;
         }
+        let server = match config.server_kind {
+            0 => return true,
+            1 if config.helper.is_null() => {
+                c"Google SKK helper is unavailable".clone_into(&mut self.diagnostic);
+                return true;
+            }
+            1 => catch(|| unsafe { google_server(config.helper, 0) }),
+            2 => catch(|| unsafe { custom_server(config.host, config.port, config.encoding, 0) }),
+            _ => return false,
+        };
+        match server {
+            Ok(server) => self.server = Some(Contained::new(server)),
+            Err(message) => self.diagnostic = diagnostic(&message),
+        }
+        true
+    }
+
+    /// Gives `session` the shared AI worker and dictionary server.
+    pub(super) fn attach(&self, session: &mut TgskkSession) {
+        session.set_zenz(self.ai.as_deref());
+        session.set_skkserv(self.server.as_deref());
+    }
+
+    /// The AI status and the latest service diagnostic.
+    pub(super) fn status(&mut self) -> (u32, &CStr) {
+        let ai = self
+            .ai
+            .as_deref()
+            .map_or(3, |ai| u32::from(ai.worker.status() as u8));
+        if let Some(error) = self.ai.as_deref().and_then(TgskkZenz::take_error) {
+            self.diagnostic = error;
+        }
+        if let Some(error) = self.server.as_deref().and_then(TgskkSkkserv::take_error) {
+            self.diagnostic = error;
+        }
+        (ai, &self.diagnostic)
     }
 }
 
@@ -59,21 +107,7 @@ pub(super) unsafe extern "C" fn tgskk_broker_services_new(
 ) -> *mut TgskkBrokerServices {
     unsafe {
         report(ptr::null_mut(), || {
-            let mut services = TgskkBrokerServices {
-                ai: ptr::null_mut(),
-                server: ptr::null_mut(),
-                diagnostic: CString::default(),
-            };
-            if ai_enabled != 0 {
-                if worker.is_null() || model.is_null() {
-                    c"AI worker or model is unavailable; dictionary order remains active"
-                        .clone_into(&mut services.diagnostic);
-                } else {
-                    let mut error = ptr::null_mut();
-                    services.ai = tgskk_zenz_new(worker, model, &raw mut error);
-                    services.take_diagnostic(error);
-                }
-            }
+            let services = TgskkBrokerServices::start(ai_enabled != 0, worker, model);
             Ok(Box::into_raw(Box::new(services)))
         })
     }
@@ -81,32 +115,14 @@ pub(super) unsafe extern "C" fn tgskk_broker_services_new(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_services_open_server(
+pub(super) unsafe extern "C" fn tgskk_broker_services_open_server(
     services: *mut TgskkBrokerServices,
     config: *const ServerConfig,
 ) -> u8 {
-    let (Some(services), Some(config)) = (unsafe { services.as_mut() }, unsafe { config.as_ref() })
-    else {
-        return 0;
-    };
-    if !services.server.is_null() {
-        return 0;
+    match (unsafe { services.as_mut() }, unsafe { config.as_ref() }) {
+        (Some(services), Some(config)) => u8::from(unsafe { services.open_server(config) }),
+        _ => 0,
     }
-    let mut error = ptr::null_mut();
-    services.server = match config.server_kind {
-        0 => ptr::null_mut(),
-        1 if config.helper.is_null() => {
-            c"Google SKK helper is unavailable".clone_into(&mut services.diagnostic);
-            ptr::null_mut()
-        }
-        1 => unsafe { tgskk_skkserv_google_new(config.helper, 0, &raw mut error) },
-        2 => unsafe {
-            tgskk_skkserv_custom_new(config.host, config.port, config.encoding, 0, &raw mut error)
-        },
-        _ => return 0,
-    };
-    unsafe { services.take_diagnostic(error) };
-    1
 }
 
 #[unsafe(no_mangle)]
@@ -117,40 +133,26 @@ unsafe extern "C" fn tgskk_broker_services_free(services: *mut TgskkBrokerServic
 }
 
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_broker_services_attach(
+unsafe extern "C" fn tgskk_broker_services_attach(
     services: *const TgskkBrokerServices,
     session: *mut TgskkSession,
 ) {
-    if let Some(services) = unsafe { services.as_ref() } {
-        unsafe {
-            tgskk_session_set_zenz(session, services.ai);
-            tgskk_session_set_skkserv(session, services.server);
-        }
+    if let (Some(services), Some(session)) =
+        (unsafe { services.as_ref() }, unsafe { session.as_mut() })
+    {
+        services.attach(session);
     }
 }
 
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_broker_services_status(
+unsafe extern "C" fn tgskk_broker_services_status(
     services: *mut TgskkBrokerServices,
 ) -> ServiceStatus {
-    let Some(services) = (unsafe { services.as_mut() }) else {
-        return ServiceStatus {
-            ai: 3,
-            diagnostic: c"".as_ptr(),
-        };
-    };
-    let ai = if services.ai.is_null() {
-        3
-    } else {
-        u32::from(unsafe { tgskk_zenz_status(services.ai) })
-    };
-    unsafe {
-        services.take_diagnostic(tgskk_zenz_take_error(services.ai));
-        services.take_diagnostic(tgskk_skkserv_take_error(services.server));
-    }
+    let (ai, diagnostic) =
+        unsafe { services.as_mut() }.map_or((3, c""), TgskkBrokerServices::status);
     ServiceStatus {
         ai,
-        diagnostic: services.diagnostic.as_ptr(),
+        diagnostic: diagnostic.as_ptr(),
     }
 }
 

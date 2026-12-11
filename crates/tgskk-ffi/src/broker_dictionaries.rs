@@ -1,34 +1,85 @@
 use std::{
-    ffi::{CString, c_char},
+    cell::{Ref, RefCell},
+    ffi::{CStr, CString, c_char},
     ptr,
 };
 
 use super::{
-    TgskkRuntime,
-    persistence::{TgskkSaver, tgskk_runtime_saver_new, tgskk_saver_free},
-    report, tgskk_runtime_free, tgskk_runtime_new, tgskk_runtime_prepend_readonly,
+    Contained, TgskkRuntime, catch, diagnostic, open_runtime, persistence::TgskkSaver, report,
+    string_arg,
 };
 
 pub(super) struct TgskkBrokerDictionaries {
-    runtime: *mut TgskkRuntime,
-    saver: *mut TgskkSaver,
+    // Declared first so the writer stops before the dictionaries are dropped.
+    saver: Option<Contained<RefCell<TgskkSaver>>>,
+    runtime: Contained<TgskkRuntime>,
     diagnostic: CString,
 }
 
 impl TgskkBrokerDictionaries {
-    unsafe fn take_diagnostic(&mut self, error: *mut c_char) {
-        if !error.is_null() {
-            self.diagnostic = unsafe { CString::from_raw(error) };
+    /// Opens the dictionaries; a writable store also starts its writer.
+    unsafe fn open(
+        dictionary: *const c_char,
+        encoding: *const c_char,
+        writable_path: *const c_char,
+    ) -> Result<Self, String> {
+        let runtime = catch(|| unsafe { open_runtime(dictionary, encoding, writable_path) })
+            .map_err(|message| {
+                format!(
+                    "Cannot initialize broker dictionary: {}",
+                    diagnostic(&message).to_string_lossy()
+                )
+            })?;
+        let mut store = Self {
+            saver: None,
+            runtime: Contained::new(runtime),
+            diagnostic: CString::default(),
+        };
+        if writable_path.is_null() {
+            c"User dictionary is read-only: another writer or a file access error"
+                .clone_into(&mut store.diagnostic);
+        } else {
+            let saver = catch(|| TgskkSaver::new(&store.runtime)).map_err(|message| {
+                format!(
+                    "Cannot initialize dictionary writer: {}",
+                    diagnostic(&message).to_string_lossy()
+                )
+            })?;
+            store.saver = Some(Contained::new(RefCell::new(saver)));
+        }
+        Ok(store)
+    }
+
+    /// Adds read-only learning from `path` to a store without a writer.
+    unsafe fn readonly(&mut self, path: *const c_char) {
+        if self.saver.is_some() {
+            return;
+        }
+        let runtime = &mut *self.runtime;
+        if let Err(message) =
+            catch(|| runtime.prepend_readonly(unsafe { string_arg(path)? }, "utf-8"))
+        {
+            self.diagnostic = diagnostic(&message);
         }
     }
-}
 
-impl Drop for TgskkBrokerDictionaries {
-    fn drop(&mut self) {
-        unsafe {
-            tgskk_saver_free(self.saver);
-            tgskk_runtime_free(self.runtime);
+    pub(super) fn runtime(&self) -> &TgskkRuntime {
+        &self.runtime
+    }
+
+    pub(super) fn saver(&self) -> Option<Ref<'_, TgskkSaver>> {
+        self.saver.as_ref().map(|saver| saver.borrow())
+    }
+
+    /// Runs the writer's save tick, if the store has a writer.
+    pub(super) fn save(&self, force: bool, last_input: u64, now: u64) {
+        if let Some(saver) = &self.saver {
+            saver.borrow_mut().broker_tick(force, last_input, now);
         }
+    }
+
+    pub(super) fn diagnostic(&self) -> &CStr {
+        &self.diagnostic
     }
 }
 
@@ -39,43 +90,13 @@ pub(super) unsafe extern "C" fn tgskk_broker_dictionaries_new(
     writable_path: *const c_char,
     error: *mut *mut c_char,
 ) -> *mut TgskkBrokerDictionaries {
-    let result = unsafe {
+    unsafe {
         report(error, || {
-            let mut diagnostic = ptr::null_mut();
-            let mut store = TgskkBrokerDictionaries {
-                runtime: tgskk_runtime_new(
-                    dictionary,
-                    encoding,
-                    writable_path,
-                    &raw mut diagnostic,
-                ),
-                saver: ptr::null_mut(),
-                diagnostic: CString::default(),
-            };
-            store.take_diagnostic(std::mem::take(&mut diagnostic));
-            if store.runtime.is_null() {
-                return Err(format!(
-                    "Cannot initialize broker dictionary: {}",
-                    store.diagnostic.to_string_lossy()
-                ));
-            }
-            if writable_path.is_null() {
-                c"User dictionary is read-only: another writer or a file access error"
-                    .clone_into(&mut store.diagnostic);
-            } else {
-                store.saver = tgskk_runtime_saver_new(store.runtime, &raw mut diagnostic);
-                store.take_diagnostic(std::mem::take(&mut diagnostic));
-                if store.saver.is_null() {
-                    return Err(format!(
-                        "Cannot initialize dictionary writer: {}",
-                        store.diagnostic.to_string_lossy()
-                    ));
-                }
-            }
-            Ok(Box::into_raw(Box::new(store)))
+            TgskkBrokerDictionaries::open(dictionary, encoding, writable_path)
+                .map(|store| Box::into_raw(Box::new(store)))
         })
-    };
-    result.unwrap_or(ptr::null_mut())
+    }
+    .unwrap_or(ptr::null_mut())
 }
 
 #[unsafe(no_mangle)]
@@ -90,35 +111,34 @@ unsafe extern "C" fn tgskk_broker_dictionaries_readonly(
     store: *mut TgskkBrokerDictionaries,
     path: *const c_char,
 ) {
-    let Some(store) = (unsafe { store.as_mut() }).filter(|store| store.saver.is_null()) else {
-        return;
-    };
-    let mut error = ptr::null_mut();
-    unsafe {
-        tgskk_runtime_prepend_readonly(store.runtime, path, c"utf-8".as_ptr(), &raw mut error);
-        store.take_diagnostic(error);
+    if let Some(store) = unsafe { store.as_mut() } {
+        unsafe { store.readonly(path) };
     }
 }
 
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_broker_dictionaries_runtime(
+unsafe extern "C" fn tgskk_broker_dictionaries_runtime(
     store: *const TgskkBrokerDictionaries,
 ) -> *mut TgskkRuntime {
-    unsafe { store.as_ref() }.map_or(ptr::null_mut(), |store| store.runtime)
+    unsafe { store.as_ref() }.map_or(ptr::null_mut(), |store| {
+        ptr::from_ref(store.runtime()).cast_mut()
+    })
 }
 
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn tgskk_broker_dictionaries_saver(
     store: *const TgskkBrokerDictionaries,
 ) -> *mut TgskkSaver {
-    unsafe { store.as_ref() }.map_or(ptr::null_mut(), |store| store.saver)
+    unsafe { store.as_ref() }
+        .and_then(|store| store.saver.as_ref())
+        .map_or(ptr::null_mut(), |saver| saver.as_ptr())
 }
 
 #[unsafe(no_mangle)]
-pub(super) unsafe extern "C" fn tgskk_broker_dictionaries_diagnostic(
+unsafe extern "C" fn tgskk_broker_dictionaries_diagnostic(
     store: *const TgskkBrokerDictionaries,
 ) -> *const c_char {
-    unsafe { store.as_ref() }.map_or(c"".as_ptr(), |store| store.diagnostic.as_ptr())
+    unsafe { store.as_ref() }.map_or(c"".as_ptr(), |store| store.diagnostic().as_ptr())
 }
 
 #[cfg(test)]
