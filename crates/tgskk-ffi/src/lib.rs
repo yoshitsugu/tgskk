@@ -651,14 +651,19 @@ unsafe extern "C" fn tgskk_session_free(session: *mut TgskkSession) {
     }
 }
 
-/// The view pointer the C ABI returns for a session call.
+/// The view pointer the C ABI returns for a session call: the session's view
+/// when `call` succeeds, else null.
 unsafe fn view_ptr(
     session: *mut TgskkSession,
     call: impl FnOnce(&mut TgskkSession) -> Option<&TgskkView>,
 ) -> *const TgskkView {
-    unsafe { session.as_mut() }
-        .and_then(call)
-        .map_or(ptr::null(), ptr::from_ref)
+    let Some(session) = (unsafe { session.as_mut() }) else {
+        return ptr::null();
+    };
+    if call(session).is_none() {
+        return ptr::null();
+    }
+    &raw const session.view
 }
 
 #[unsafe(no_mangle)]
@@ -699,8 +704,8 @@ unsafe extern "C" fn tgskk_session_reset(session: *mut TgskkSession) -> *const T
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_view(session: *const TgskkSession) -> *const TgskkView {
     unsafe { session.as_ref() }
-        .and_then(TgskkSession::view)
-        .map_or(ptr::null(), ptr::from_ref)
+        .filter(|session| session.view().is_some())
+        .map_or(ptr::null(), |session| &raw const session.view)
 }
 
 #[unsafe(no_mangle)]
