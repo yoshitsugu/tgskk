@@ -786,11 +786,12 @@ mod tests {
                 (3, "Ａ", "ａ"),
                 (4, "A", "a"),
             ] {
-                let view = tgskk_session_set_mode(fixture.session, mode);
-                assert!(!view.is_null());
-                assert_eq!(message((*view).mode_label), label);
-                assert_eq!(message((*view).preedit), "");
-                assert_eq!((*view).candidate_count, 0);
+                let view = tgskk_session_set_mode(fixture.session, mode)
+                    .as_ref()
+                    .expect("valid modes return a view");
+                assert_eq!(message(view.mode_label), label);
+                assert_eq!(message(view.preedit), "");
+                assert_eq!(view.candidate_count, 0);
                 assert_eq!(message((*keys(fixture.session, "a")).committed), committed);
             }
             keys(fixture.session, "a");
