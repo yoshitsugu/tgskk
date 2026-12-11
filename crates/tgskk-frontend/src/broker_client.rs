@@ -5,7 +5,7 @@ use crate::broker_protocol::{ACTIVE, AI, NETWORK, Op, RELOAD_DEFERRED};
 use crate::broker_settings::ReloadBackoff;
 
 const FIRST_RETRY_MS: u64 = 1_000;
-const LAST_RETRY_MS: u64 = 30_000;
+const MAX_RETRY_MS: u64 = 30_000;
 const REFRESH_INTERVAL_MS: u64 = 1_000;
 
 /// Values match `TGSKK_BROKER_REPLY_*` in tgskk-broker-client.h.
@@ -97,7 +97,7 @@ impl Reconnect {
             return false;
         }
         self.retry_at = 0;
-        self.retry_delay = LAST_RETRY_MS.min(self.retry_delay * 2);
+        self.retry_delay = MAX_RETRY_MS.min(self.retry_delay * 2);
         true
     }
 
@@ -136,6 +136,19 @@ mod tests {
         assert_eq!(classify_reply(3, 9, 3, 8, 32, true), Reply::Stale);
         assert_eq!(classify_reply(3, 9, 3, 9, 32, true), Reply::Reloading);
         assert_eq!(classify_reply(3, 9, 3, 9, 1, true), Reply::Rejected);
+        assert_eq!(classify_reply(3, 9, 3, 9, 32, false), Reply::Reloading);
+    }
+
+    #[test]
+    fn reply_numbers_match_the_c_header() {
+        let numbers = [
+            Reply::Accepted,
+            Reply::Stale,
+            Reply::Reloading,
+            Reply::Rejected,
+        ]
+        .map(|reply| reply as u32);
+        assert_eq!(numbers, [0, 1, 2, 3]);
     }
 
     #[test]

@@ -602,7 +602,7 @@ unsafe extern "C" fn tgskk_session_set_mode(
     unsafe { session_call(session, |input| input.set_input_mode(mode)) }
 }
 
-/// Mode numbers shared by `tgskk_session_set_mode` and the broker wire format.
+/// Mode numbers of `tgskk_session_set_mode` and `tgskk_broker_mode_from_label`.
 const MODES: [tgskk_core::input::InputMode; 5] = {
     use tgskk_core::input::InputMode;
     [
@@ -615,7 +615,13 @@ const MODES: [tgskk_core::input::InputMode; 5] = {
 };
 
 /// The mode number for a view's mode label; unknown labels are hiragana.
-#[cfg_attr(not(windows), allow(dead_code))]
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "only the Windows broker uses it; kept here so its test runs everywhere"
+    )
+)]
 fn mode_number(label: &[u8]) -> u8 {
     MODES
         .iter()
@@ -760,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn mode_numbers_round_trip_through_labels() {
+    fn mode_numbers_follow_the_labels() {
         for (number, label) in ["あ", "ア", "ｱ", "Ａ", "A"].into_iter().enumerate() {
             assert_eq!(usize::from(mode_number(label.as_bytes())), number);
         }

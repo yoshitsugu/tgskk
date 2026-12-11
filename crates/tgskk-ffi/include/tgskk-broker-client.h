@@ -20,11 +20,13 @@ uint32_t tgskk_broker_classify_reply(uint64_t sequence, uint64_t epoch,
                                      uint64_t reply_sequence,
                                      uint64_t reply_epoch, uint32_t flags,
                                      uint8_t failed);
+/* Unknown op numbers return 0. */
 uint8_t tgskk_broker_runs_locally_after_reload(uint32_t op, uint8_t idle);
 uint32_t tgskk_broker_permissions(uint8_t ai, uint8_t network);
 
 /* A reconnect handle belongs to the input that created it and is used only
- * on that input's thread. Times are that thread's monotonic milliseconds. */
+ * on that input's thread. Times are that thread's monotonic milliseconds.
+ * A null handle is ignored, and its queries return 0. */
 TgskkBrokerReconnect *tgskk_broker_reconnect_new(void);
 void tgskk_broker_reconnect_free(TgskkBrokerReconnect *reconnect);
 void tgskk_broker_reconnect_clear_retry(TgskkBrokerReconnect *reconnect);

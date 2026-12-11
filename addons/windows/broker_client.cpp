@@ -312,6 +312,8 @@ void Input::adopt() {
       connecting.reset();
     }
   }
+  // retry_due and refresh_due advance the schedule, so they come last in
+  // these conditions and run only when nothing else stops the attempt.
   if (!remote &&
       tgskk_broker_reconnect_retry_due(reconnect.get(), monotonicMillis()))
     startConnecting();
