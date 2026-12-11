@@ -1,4 +1,5 @@
 #include "../broker_codec.h"
+#include "tgskk-broker-dictionaries.h"
 #include "tgskk-broker-inputs.h"
 #include "tgskk.h"
 #include <memory>
@@ -49,8 +50,32 @@ static void verifyBrokerInputs(TgskkRuntime *runtime) {
           "removed broker input was retained");
 }
 
+static void verifyBrokerDictionaries(const char *path) {
+  char *error = nullptr;
+  const std::unique_ptr<TgskkBrokerDictionaries,
+                        decltype(&tgskk_broker_dictionaries_free)>
+      store(tgskk_broker_dictionaries_new(path, "utf-8", nullptr, &error),
+            tgskk_broker_dictionaries_free);
+  require(store && !error, "could not open read-only broker dictionaries");
+  require(tgskk_broker_dictionaries_runtime(store.get()) &&
+              !tgskk_broker_dictionaries_saver(store.get()),
+          "read-only dictionary store exposed a saver");
+  tgskk_broker_dictionaries_readonly(store.get(), path);
+  require(std::string_view(tgskk_broker_dictionaries_diagnostic(store.get()))
+                  .find("read-only") != std::string_view::npos,
+          "loading read-only learning cleared the lock diagnostic");
+
+  const auto *bad = tgskk_broker_dictionaries_new(path, "bad", nullptr, &error);
+  require(!bad && error &&
+              std::string_view(error).starts_with(
+                  "Cannot initialize broker dictionary:"),
+          "dictionary open failure lost its broker diagnostic");
+  tgskk_string_free(error);
+}
+
 int main(int argc, char **argv) {
   require(argc == 2, "Usage: core-test dictionary");
+  verifyBrokerDictionaries(argv[1]);
   char *error = nullptr;
   auto *runtime = tgskk_runtime_new(argv[1], "utf-8", nullptr, &error);
   if (!runtime) {

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "broker_queue.h"
 #include "broker_rendezvous.h"
+#include "tgskk-broker-dictionaries.h"
 #include "tgskk-broker-inputs.h"
 #include "tgskk-broker-save.h"
 #include "../common/candidates.h"
@@ -129,82 +130,65 @@ struct Dictionaries {
   Config config;
   const std::wstring userPath;
   Handle lock;
-  TgskkRuntime *runtime = nullptr;
-  TgskkSaver *saver = nullptr;
-  std::string diagnostic;
-  void takeError(char *error) {
-    if (error) {
-      diagnostic = error;
-      tgskk_string_free(error);
-    }
+  std::unique_ptr<TgskkBrokerDictionaries,
+                  decltype(&tgskk_broker_dictionaries_free)>
+      store{nullptr, tgskk_broker_dictionaries_free};
+  TgskkRuntime *runtime() const {
+    return tgskk_broker_dictionaries_runtime(store.get());
+  }
+  TgskkSaver *saver() const {
+    return tgskk_broker_dictionaries_saver(store.get());
+  }
+  const char *diagnostic() const {
+    return tgskk_broker_dictionaries_diagnostic(store.get());
   }
   explicit Dictionaries(Config settings)
       : config(std::move(settings)), userPath(config.userDictionary) {
-    try {
-      std::filesystem::create_directories(
-          std::filesystem::path(config.userDictionary).parent_path());
-      Handle user(CreateFileW(
-          config.userDictionary.c_str(), GENERIC_READ | GENERIC_WRITE,
-          FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
-          OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-      if (user) {
-        BY_HANDLE_FILE_INFORMATION information{};
-        if (!GetFileInformationByHandle(user.value, &information) ||
-            information.nNumberOfLinks != 1)
-          throw std::runtime_error("User dictionary must not have hard links");
-        std::wstring final(32768, L'\0');
-        const auto n = GetFinalPathNameByHandleW(
-            user.value, final.data(), static_cast<DWORD>(final.size()),
-            FILE_NAME_NORMALIZED);
-        if (!n || n >= final.size())
-          throw std::runtime_error("User dictionary canonical path");
-        final.resize(n);
-        config.userDictionary = final;
-        lock = Handle(CreateFileW((final + L".lock").c_str(),
-                                  GENERIC_READ | GENERIC_WRITE,
-                                  FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                                  OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
-        OVERLAPPED overlap{};
-        if (lock &&
-            !LockFileEx(lock.value,
-                        LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0,
-                        1, 0, &overlap))
-          lock = Handle();
-      }
-      user = Handle();
-      char *error = nullptr;
-      const auto dictionary = utf8(config.dictionary),
-                 writable = utf8(config.userDictionary);
-      runtime = tgskk_runtime_new(dictionary.c_str(), config.encoding.c_str(),
-                                  lock ? writable.c_str() : nullptr, &error);
-      takeError(std::exchange(error, nullptr));
-      if (!runtime)
-        throw std::runtime_error("Cannot initialize broker dictionary: " +
-                                 diagnostic);
-      if (lock) {
-        saver = tgskk_runtime_saver_new(runtime, &error);
-        takeError(std::exchange(error, nullptr));
-        if (!saver)
-          throw std::runtime_error("Cannot initialize dictionary writer: " +
-                                   diagnostic);
-      } else {
-        diagnostic = "User dictionary is read-only: another writer or a file "
-                     "access error";
-        if (std::filesystem::exists(config.userDictionary)) {
-          tgskk_runtime_prepend_readonly(runtime, writable.c_str(), "utf-8",
-                                         &error);
-          takeError(std::exchange(error, nullptr));
-        }
-      }
-    } catch (...) {
-      tgskk_saver_free(saver);
-      tgskk_runtime_free(runtime);
-      throw;
+    std::filesystem::create_directories(
+        std::filesystem::path(config.userDictionary).parent_path());
+    Handle user(
+        CreateFileW(config.userDictionary.c_str(), GENERIC_READ | GENERIC_WRITE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+    if (user) {
+      BY_HANDLE_FILE_INFORMATION information{};
+      if (!GetFileInformationByHandle(user.value, &information) ||
+          information.nNumberOfLinks != 1)
+        throw std::runtime_error("User dictionary must not have hard links");
+      std::wstring final(32768, L'\0');
+      const auto n = GetFinalPathNameByHandleW(user.value, final.data(),
+                                               static_cast<DWORD>(final.size()),
+                                               FILE_NAME_NORMALIZED);
+      if (!n || n >= final.size())
+        throw std::runtime_error("User dictionary canonical path");
+      final.resize(n);
+      config.userDictionary = final;
+      lock = Handle(CreateFileW((final + L".lock").c_str(),
+                                GENERIC_READ | GENERIC_WRITE,
+                                FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
+                                OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr));
+      OVERLAPPED overlap{};
+      if (lock &&
+          !LockFileEx(lock.value,
+                      LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, 1,
+                      0, &overlap))
+        lock = Handle();
     }
-  }
-  ~Dictionaries() {
-    tgskk_saver_free(saver);
-    tgskk_runtime_free(runtime);
+    user = Handle();
+    char *error = nullptr;
+    const auto dictionary = utf8(config.dictionary),
+               userDictionary = utf8(config.userDictionary);
+    store.reset(tgskk_broker_dictionaries_new(
+        dictionary.c_str(), config.encoding.c_str(),
+        lock ? userDictionary.c_str() : nullptr, &error));
+    const std::unique_ptr<char, decltype(&tgskk_string_free)> diagnostic(
+        error, tgskk_string_free);
+    if (!store)
+      throw std::runtime_error(diagnostic
+                                   ? diagnostic.get()
+                                   : "Cannot initialize broker dictionary");
+    if (!lock && std::filesystem::exists(config.userDictionary))
+      tgskk_broker_dictionaries_readonly(store.get(), userDictionary.c_str());
   }
 };
 struct Services {
@@ -274,7 +258,7 @@ struct Engine {
       if (config.dictionary != dictionaries->config.dictionary ||
           config.encoding != dictionaries->config.encoding) {
         runtime = tgskk_runtime_with_dictionary(
-            dictionaries->runtime, utf8(config.dictionary).c_str(),
+            dictionaries->runtime(), utf8(config.dictionary).c_str(),
             config.encoding.c_str(), &error);
         std::string message = error ? error : "Cannot reload dictionary";
         tgskk_string_free(error);
@@ -289,7 +273,7 @@ struct Engine {
     }
   }
   TgskkRuntime *dictionary() const {
-    return runtime ? runtime : dictionaries->runtime;
+    return runtime ? runtime : dictionaries->runtime();
   }
   ~Engine() { tgskk_runtime_free(runtime); }
 };
@@ -385,12 +369,12 @@ public:
     std::erase_if(engines, [](const auto &weak) { return weak.expired(); });
     std::erase_if(stores, [](const auto &store) {
       return store.use_count() == 1 &&
-             tgskk_broker_save_can_release(store->saver);
+             tgskk_broker_save_can_release(store->saver());
     });
   }
   void scheduleSave(bool force) {
     for (const auto &store : stores)
-      tgskk_broker_save_tick(store->saver, force, lastKey, monotonicMillis());
+      tgskk_broker_save_tick(store->saver(), force, lastKey, monotonicMillis());
   }
   Snapshot process(const Job &job) {
     const auto &q = job.request;
@@ -483,7 +467,7 @@ public:
       reply.processedKeys = tgskk_broker_inputs_processed_keys(inputs.get());
       reply.ai =
           engine.services->ai ? tgskk_zenz_status(engine.services->ai) : 3;
-      const auto save = tgskk_broker_save_status(dictionary.saver);
+      const auto save = tgskk_broker_save_status(dictionary.saver());
       reply.persistence = save.status;
       engine.services->takeError(tgskk_zenz_take_error(engine.services->ai));
       engine.services->takeError(
@@ -491,7 +475,7 @@ public:
       reply.error = *save.error ? save.error
                     : !engine.services->diagnostic.empty()
                         ? engine.services->diagnostic
-                        : dictionary.diagnostic;
+                        : dictionary.diagnostic();
     } catch (const std::exception &error) {
       reply.failed = true;
       reply.error = error.what();
@@ -502,7 +486,7 @@ public:
     const auto deadline = monotonicMillis() + 5000;
     const auto idle = [&] {
       for (const auto &store : stores)
-        if (store->saver && !tgskk_saver_idle(store->saver))
+        if (store->saver() && !tgskk_saver_idle(store->saver()))
           return false;
       return true;
     };
