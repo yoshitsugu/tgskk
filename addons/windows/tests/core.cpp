@@ -1,5 +1,7 @@
 #include "../broker_codec.h"
+#include "tgskk-broker-inputs.h"
 #include "tgskk.h"
+#include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
@@ -20,6 +22,33 @@ static tgskk::windows::Snapshot brokerSnapshot(TgskkSession *session,
   require(!error, error);
   return tgskk::windows::copyBrokerSnapshot(view);
 }
+static void verifyBrokerInputs(TgskkRuntime *runtime) {
+  const std::unique_ptr<TgskkBrokerInputs, decltype(&tgskk_broker_inputs_free)>
+      inputs(tgskk_broker_inputs_new(), tgskk_broker_inputs_free);
+  std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)> session(
+      tgskk_session_new(runtime, nullptr), tgskk_session_free);
+  require(session && tgskk_broker_inputs_adopt(inputs.get(), 1, session.get()),
+          "could not adopt broker input");
+  (void)session.release();
+  std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)> duplicate(
+      tgskk_session_new(runtime, nullptr), tgskk_session_free);
+  require(duplicate &&
+              !tgskk_broker_inputs_adopt(inputs.get(), 1, duplicate.get()) &&
+              tgskk_session_view(duplicate.get()),
+          "rejected adoption took ownership of the duplicate input");
+  auto *input = tgskk_broker_inputs_key(inputs.get(), 1);
+  require(input != nullptr, "key did not activate the registered broker input");
+  tgskk_session_key(input, 'K', TGSKK_MOD_SHIFT, 0);
+  require(tgskk_broker_inputs_processed_keys(inputs.get()) == 1,
+          "key did not update broker input counter");
+  require(tgskk_broker_inputs_composing(inputs.get()),
+          "broker reload gate did not see the active composition");
+  tgskk_broker_inputs_remove(inputs.get(), 1);
+  require(!tgskk_broker_inputs_composing(inputs.get()) &&
+              !tgskk_broker_inputs_get(inputs.get(), 1),
+          "removed broker input was retained");
+}
+
 int main(int argc, char **argv) {
   require(argc == 2, "Usage: core-test dictionary");
   char *error = nullptr;
@@ -28,6 +57,7 @@ int main(int argc, char **argv) {
     std::fprintf(stderr, "%s\n", error ? error : "runtime failed");
     return 1;
   }
+  verifyBrokerInputs(runtime);
   auto *session = tgskk_session_new(runtime, &error);
   require(session != nullptr, "session failed");
   for (const unsigned char key : std::string("Kanji")) {

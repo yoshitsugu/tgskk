@@ -8,6 +8,8 @@
 #include <utility>
 namespace tgskk::windows {
 struct Client {
+  inline static std::atomic<uint64_t> nextId = 1;
+  const uint64_t id = nextId.fetch_add(1, std::memory_order_relaxed);
   Channel channel;
   Handle canceled{CreateEventW(nullptr, TRUE, FALSE, nullptr)};
   std::atomic<bool> live = true;

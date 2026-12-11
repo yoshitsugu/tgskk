@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "broker_queue.h"
 #include "broker_rendezvous.h"
+#include "tgskk-broker-inputs.h"
 #include "../common/candidates.h"
 #include <atomic>
 #include <chrono>
@@ -305,14 +306,9 @@ struct Engine {
   }
   ~Engine() { tgskk_runtime_free(runtime); }
 };
-struct Session {
+struct SessionResources {
   std::shared_ptr<Engine> engine;
-  TgskkSession *input;
   std::shared_ptr<Client> client;
-  Session(TgskkSession *value, std::shared_ptr<Client> owner,
-          std::shared_ptr<Engine> settings)
-      : engine(std::move(settings)), input(value), client(std::move(owner)) {}
-  ~Session() { tgskk_session_free(input); }
 };
 class ReloadWaiting : public std::runtime_error {
 public:
@@ -326,9 +322,10 @@ class Core {
   std::shared_ptr<Engine> warmEngine;
   std::vector<std::weak_ptr<Engine>> engines;
   std::vector<std::shared_ptr<Dictionaries>> stores;
-  std::map<Client *, std::unique_ptr<Session>> sessions;
-  Client *foreground = nullptr;
-  uint64_t epoch, lastKey = 0, processedKeys = 0;
+  std::map<uint64_t, SessionResources> sessions;
+  std::unique_ptr<TgskkBrokerInputs, decltype(&tgskk_broker_inputs_free)>
+      inputs{tgskk_broker_inputs_new(), tgskk_broker_inputs_free};
+  uint64_t epoch, lastKey = 0;
   uint64_t failedFingerprint = 0, retryAfter = 0;
   std::string reloadError;
   std::shared_ptr<Engine> settings(uint64_t fingerprint) {
@@ -355,11 +352,8 @@ class Core {
       if (!dictionaries ||
           config.dictionary != dictionaries->config.dictionary ||
           config.encoding != dictionaries->config.encoding) {
-        for (const auto &[client, session] : sessions) {
-          const auto *view = tgskk_session_view(session->input);
-          if (!view || *view->preedit)
-            throw ReloadWaiting();
-        }
+        if (tgskk_broker_inputs_composing(inputs.get()))
+          throw ReloadWaiting();
         pause.emplace(*queue);
       }
       if (!dictionaries) {
@@ -393,15 +387,12 @@ public:
       : origin(config), queue(std::move(transport)), epoch(queue->epoch) {
     settings(config.fingerprint);
   }
-  ~Core() { sessions.clear(); }
   void tick() {
     std::erase_if(sessions, [&](const auto &item) {
-      if (!item.second->client->live) {
-        if (foreground == item.first)
-          foreground = nullptr;
-        return true;
-      }
-      return false;
+      if (item.second.client->live)
+        return false;
+      tgskk_broker_inputs_remove(inputs.get(), item.first);
+      return true;
     });
     scheduleSave(false);
     std::erase_if(engines, [](const auto &weak) { return weak.expired(); });
@@ -416,90 +407,93 @@ public:
   }
   Snapshot process(const Job &job) {
     const auto &q = job.request;
+    const auto id = job.client->id;
     Snapshot reply;
     reply.sequence = q.sequence;
     reply.epoch = epoch;
     try {
       if (q.op == Op::Hello) {
-        if (sessions.contains(job.client.get()) || q.sequence != 1 ||
-            q.permissions || !q.context.empty() || !q.right.empty())
+        if (sessions.contains(id) || q.sequence != 1 || q.permissions ||
+            !q.context.empty() || !q.right.empty())
           throw std::runtime_error("Invalid hello");
         auto engine = settings(q.fingerprint);
         char *error = nullptr;
-        auto *input = tgskk_session_new(engine->dictionary(), &error);
+        std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)> input(
+            tgskk_session_new(engine->dictionary(), &error),
+            tgskk_session_free);
         if (!input) {
           std::string message = error ? error : "Cannot create broker session";
           tgskk_string_free(error);
           throw std::runtime_error(message);
         }
-        auto session = std::make_unique<Session>(input, job.client, engine);
-        tgskk_session_set_zenz(input, engine->services->ai);
-        tgskk_session_set_skkserv(input, engine->services->server);
-        tgskk_session_defer_missing(input, 1);
-        sessions.emplace(job.client.get(), std::move(session));
+        tgskk_session_set_zenz(input.get(), engine->services->ai);
+        tgskk_session_set_skkserv(input.get(), engine->services->server);
+        tgskk_session_defer_missing(input.get(), 1);
+        const auto entry =
+            sessions.emplace(id, SessionResources{engine, job.client}).first;
+        if (!tgskk_broker_inputs_adopt(inputs.get(), id, input.get())) {
+          sessions.erase(entry);
+          throw std::runtime_error("Cannot register broker session");
+        }
+        (void)input.release();
       }
-      auto found = sessions.find(job.client.get());
-      if (found == sessions.end())
+      const auto found = sessions.find(id);
+      auto *input = tgskk_broker_inputs_get(inputs.get(), id);
+      if (found == sessions.end() || !input)
         throw std::runtime_error("Session is not initialized");
-      auto &session = *found->second;
-      auto &engine = *session.engine;
+      auto &engine = *found->second.engine;
       const auto &config = engine.config;
       auto &dictionary = *engine.dictionaries;
       if (q.fingerprint != config.fingerprint)
         throw std::runtime_error("Session configuration mismatch");
-      const TgskkView *view = tgskk_session_view(session.input);
+      const TgskkView *view = tgskk_session_view(input);
       if (!view)
         throw std::runtime_error("Invalid input session");
       if (q.op == Op::Key) {
         const auto oldReading = std::string(view->preedit);
         lastKey = monotonicMillis();
-        ++processedKeys;
-        if (foreground != job.client.get()) {
-          if (auto previous = sessions.find(foreground);
-              previous != sessions.end())
-            tgskk_session_context(previous->second->input, "", "", 0);
-          foreground = job.client.get();
-        }
+        input = tgskk_broker_inputs_key(inputs.get(), id);
+        if (!input)
+          throw std::runtime_error("Session is not initialized");
         const bool active = (q.permissions & 4) != 0;
-        tgskk_session_context(session.input, active ? q.context.c_str() : "",
+        tgskk_session_context(input, active ? q.context.c_str() : "",
                               active ? q.right.c_str() : "",
                               active && (q.permissions & 1));
         const auto policy = tgskk_broker_key_policy(
-            session.input, q.permissions, q.argument, q.modifiers,
+            input, q.permissions, q.argument, q.modifiers,
             q.argument == ' ' && q.modifiers != TGSKK_MOD_SHIFT
                 ? monotonicMillis()
                 : lastKey);
-        tgskk_session_network_allowed(session.input, policy.network);
+        tgskk_session_network_allowed(input, policy.network);
         const bool succeeded =
-            tgskk_session_key(session.input, q.argument, policy.modifiers, 0) !=
+            tgskk_session_key(input, q.argument, policy.modifiers, 0) !=
             nullptr;
         view = tgskk_broker_finish_key(
-            session.input, oldReading.c_str(), succeeded, policy.network,
+            input, oldReading.c_str(), succeeded, policy.network,
             succeeded && policy.network ? monotonicMillis() : 0);
       } else if (q.op == Op::Choose || q.op == Op::Select) {
-        if (!tgskk_broker_select(session.input, q.generation, q.argument,
+        if (!tgskk_broker_select(input, q.generation, q.argument,
                                  q.op == Op::Select, &view))
           throw std::runtime_error("Stale candidate selection");
       } else if (q.op == Op::Reset || q.op == Op::Mode) {
         if (q.op == Op::Mode && q.argument > 4)
           throw std::runtime_error("Invalid input mode");
-        view = tgskk_broker_reset_or_set_mode(session.input, q.op == Op::Mode,
+        view = tgskk_broker_reset_or_set_mode(input, q.op == Op::Mode,
                                               static_cast<uint8_t>(q.argument));
       } else if (q.op == Op::Flush)
         scheduleSave(true);
       if (!view)
-        throw std::runtime_error(tgskk_session_error(session.input));
+        throw std::runtime_error(tgskk_session_error(input));
       TgskkBrokerSnapshot inputView{};
       std::array<TgskkBrokerCandidate, tgskk::candidatePageSize> slots{};
       if (const char *error = tgskk_broker_snapshot_view(
-              session.input, q.sequence, epoch, static_cast<uint32_t>(q.op),
+              input, q.sequence, epoch, static_cast<uint32_t>(q.op),
               config.inlineCandidates, &inputView, slots.data(), slots.size()))
         throw std::runtime_error(error);
       reply = copyBrokerSnapshot(inputView);
-      if (!tgskk_broker_fill_eligibility(session.input,
-                                         reply.eligibility.data()))
-        throw std::runtime_error(tgskk_session_error(session.input));
-      reply.processedKeys = processedKeys;
+      if (!tgskk_broker_fill_eligibility(input, reply.eligibility.data()))
+        throw std::runtime_error(tgskk_session_error(input));
+      reply.processedKeys = tgskk_broker_inputs_processed_keys(inputs.get());
       reply.ai =
           engine.services->ai ? tgskk_zenz_status(engine.services->ai) : 3;
       reply.persistence = !dictionary.saver || !dictionary.saveError.empty() ? 3
