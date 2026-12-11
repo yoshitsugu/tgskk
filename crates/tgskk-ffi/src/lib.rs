@@ -14,6 +14,8 @@ use tgskk_zenz::{Assistance, Status, Worker};
 use tgskk_core::input::{CskkDictionary, CskkKeyEvent, InputOutcome, InputSession, ModeChange};
 
 #[cfg(windows)]
+mod broker_client;
+#[cfg(windows)]
 mod broker_core;
 #[cfg(windows)]
 mod broker_dictionaries;
@@ -594,16 +596,38 @@ unsafe extern "C" fn tgskk_session_set_mode(
     session: *mut TgskkSession,
     mode: u8,
 ) -> *const TgskkView {
-    use tgskk_core::input::InputMode;
-    let mode = match mode {
-        0 => InputMode::Hiragana,
-        1 => InputMode::Katakana,
-        2 => InputMode::HankakuKatakana,
-        3 => InputMode::Zenkaku,
-        4 => InputMode::Ascii,
-        _ => return ptr::null(),
+    let Some(&mode) = MODES.get(usize::from(mode)) else {
+        return ptr::null();
     };
     unsafe { session_call(session, |input| input.set_input_mode(mode)) }
+}
+
+/// Mode numbers of `tgskk_session_set_mode` and `tgskk_broker_mode_from_label`.
+const MODES: [tgskk_core::input::InputMode; 5] = {
+    use tgskk_core::input::InputMode;
+    [
+        InputMode::Hiragana,
+        InputMode::Katakana,
+        InputMode::HankakuKatakana,
+        InputMode::Zenkaku,
+        InputMode::Ascii,
+    ]
+};
+
+/// The mode number for a view's mode label; unknown labels are hiragana.
+#[cfg_attr(
+    not(windows),
+    allow(
+        dead_code,
+        reason = "only the Windows broker uses it; kept here so its test runs everywhere"
+    )
+)]
+fn mode_number(label: &[u8]) -> u8 {
+    MODES
+        .iter()
+        .position(|&mode| tgskk_core::input::mode_label(mode).as_bytes() == label)
+        .and_then(|index| u8::try_from(index).ok())
+        .unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_defer_missing(session: *mut TgskkSession, enabled: u8) -> u8 {
@@ -742,6 +766,15 @@ mod tests {
     }
 
     #[test]
+    fn mode_numbers_follow_the_labels() {
+        for (number, label) in ["あ", "ア", "ｱ", "Ａ", "A"].into_iter().enumerate() {
+            assert_eq!(usize::from(mode_number(label.as_bytes())), number);
+        }
+        assert_eq!(mode_number(b""), 0);
+        assert_eq!(mode_number(b"a"), 0);
+    }
+
+    #[test]
     fn explicit_mode_transfer_discards_preedit_and_rejects_unknown_modes() {
         let fixture = Fixture::new();
         unsafe {
@@ -753,11 +786,12 @@ mod tests {
                 (3, "Ａ", "ａ"),
                 (4, "A", "a"),
             ] {
-                let view = tgskk_session_set_mode(fixture.session, mode);
-                assert!(!view.is_null());
-                assert_eq!(message((*view).mode_label), label);
-                assert_eq!(message((*view).preedit), "");
-                assert_eq!((*view).candidate_count, 0);
+                let view = tgskk_session_set_mode(fixture.session, mode)
+                    .as_ref()
+                    .expect("valid modes return a view");
+                assert_eq!(message(view.mode_label), label);
+                assert_eq!(message(view.preedit), "");
+                assert_eq!(view.candidate_count, 0);
                 assert_eq!(message((*keys(fixture.session, "a")).committed), committed);
             }
             keys(fixture.session, "a");

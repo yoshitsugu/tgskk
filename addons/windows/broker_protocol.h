@@ -10,7 +10,6 @@
 namespace tgskk::windows {
 inline constexpr uint64_t keyBudget = 50, helloBudget = 3000;
 inline constexpr uint32_t reloadDeferred = 32;
-inline constexpr uint8_t asciiMode = 4;
 enum class Op : uint32_t {
   Hello,
   Key,
@@ -22,12 +21,7 @@ enum class Op : uint32_t {
   Status
 };
 inline uint8_t modeFromLabel(const char *label) {
-  const std::string value = label ? label : "";
-  return value == "ア"   ? 1
-         : value == "ｱ"  ? 2
-         : value == "Ａ" ? 3
-         : value == "A"  ? asciiMode
-                         : 0;
+  return tgskk_broker_mode_from_label(label);
 }
 struct Request {
   Op op = Op::Hello;

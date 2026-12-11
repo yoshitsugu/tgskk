@@ -73,13 +73,17 @@ const Snapshot &Connection::perform(Op op, uint32_t argument,
         std::to_string(static_cast<uint32_t>(op)) + ", " +
         std::to_string(monotonicMillis() - begin) + " ms)");
   auto reply = decodeBrokerSnapshot(body, inlineCandidates);
-  if (reply.sequence != sequence ||
-      (current.epoch && current.epoch != reply.epoch))
-    throw std::runtime_error("Stale broker response");
-  if (reply.flags & reloadDeferred)
+  switch (tgskk_broker_classify_reply(sequence, current.epoch, reply.sequence,
+                                      reply.epoch, reply.flags, reply.failed)) {
+  case TGSKK_BROKER_REPLY_ACCEPTED:
+    break;
+  case TGSKK_BROKER_REPLY_RELOADING:
     throw BrokerReloading();
-  if (reply.failed)
+  case TGSKK_BROKER_REPLY_REJECTED:
     throw std::runtime_error("Broker rejected request: " + reply.error);
+  default:
+    throw std::runtime_error("Stale broker response");
+  }
   current = std::move(reply);
   failed = false;
   return current;
@@ -246,7 +250,7 @@ void Input::startConnecting() {
   if (connecting)
     connecting->stopped = true;
   connecting = connectAsync(config, module, objects);
-  retryAt = 0;
+  tgskk_broker_reconnect_clear_retry(reconnect.get());
   if (!connecting)
     diagnostic =
         "Broker connector is busy; local dictionary input remains active";
@@ -276,8 +280,8 @@ void Input::adopt() {
         remote = std::move(ready);
         connecting->stopped = true;
         connecting.reset();
-        retryAt = 0;
-        retryDelay = 1000;
+        tgskk_broker_reconnect_clear_retry(reconnect.get());
+        tgskk_broker_reconnect_reset_backoff(reconnect.get());
         return;
       } catch (const std::exception &error) {
         diagnostic = error.what();
@@ -289,40 +293,37 @@ void Input::adopt() {
     else {
       if (!remote && connecting->configLoaded &&
           connecting->config.fingerprint != config.fingerprint &&
-          (connecting->config.fingerprint != rejectedConfig ||
-           monotonicMillis() >= configRetryAt)) {
+          tgskk_broker_reconnect_may_try_settings(
+              reconnect.get(), connecting->config.fingerprint,
+              monotonicMillis())) {
         auto previous = config;
         try {
           config = connecting->config;
           updateFallback(modeFromLabel(current->mode_label));
-          retryDelay = 1000;
+          tgskk_broker_reconnect_reset_backoff(reconnect.get());
         } catch (const std::exception &error) {
           config = std::move(previous);
-          rejectedConfig = connecting->config.fingerprint;
-          configRetryAt = monotonicMillis() + 30000;
+          tgskk_broker_reconnect_reject_settings(reconnect.get(),
+                                                 connecting->config.fingerprint,
+                                                 monotonicMillis());
           diagnostic = error.what();
         }
       }
       connecting.reset();
     }
   }
-  if (remote)
-    return;
-  const auto now = monotonicMillis();
-  if (!retryAt)
-    retryAt = now + retryDelay;
-  if (now < retryAt)
-    return;
-  startConnecting();
-  retryDelay = std::min<uint64_t>(30000, retryDelay * 2);
+  // retry_due and refresh_due advance the schedule, so they come last in
+  // these conditions and run only when nothing else stops the attempt.
+  if (!remote &&
+      tgskk_broker_reconnect_retry_due(reconnect.get(), monotonicMillis()))
+    startConnecting();
 }
 void Input::refresh() {
   adopt();
   const auto *current = view();
-  const auto now = monotonicMillis();
-  if (!current || *current->preedit || connecting || now < refreshAt)
+  if (!current || *current->preedit || connecting ||
+      !tgskk_broker_reconnect_refresh_due(reconnect.get(), monotonicMillis()))
     return;
-  refreshAt = now + 1000;
   connecting = connectAsync(config, module, objects, true);
 }
 void Input::updateFallback(uint8_t mode) {
@@ -365,7 +366,7 @@ void Input::fail(const std::string &message) {
     diagnostic += "; " + std::string(error.what());
   }
   tgskk_session_set_mode(local.get(), static_cast<uint8_t>(oldMode));
-  retryDelay = 1000;
+  tgskk_broker_reconnect_reset_backoff(reconnect.get());
   startConnecting();
 }
 const TgskkView *Input::action(Op op, uint32_t argument, uint32_t modifiers) {
@@ -380,7 +381,8 @@ const TgskkView *Input::action(Op op, uint32_t argument, uint32_t modifiers) {
     } catch (const BrokerReloading &error) {
       const bool idle = remote->current.preedit.empty();
       fail(error.what());
-      if (!idle || op == Op::Choose || op == Op::Select)
+      if (!tgskk_broker_runs_locally_after_reload(static_cast<uint32_t>(op),
+                                                  idle))
         return nullptr;
       // The broker explicitly guarantees that this request was not executed.
       transportFailed = false;
@@ -451,6 +453,6 @@ void Input::context(std::string leftText, std::string rightText, bool ai,
                     bool network) {
   left = ai ? std::move(leftText) : "";
   right = ai ? std::move(rightText) : "";
-  permissions = 4 | (ai ? 1 : 0) | (network ? 2 : 0);
+  permissions = tgskk_broker_permissions(ai, network);
 }
 } // namespace tgskk::windows

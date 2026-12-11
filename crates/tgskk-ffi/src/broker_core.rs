@@ -8,7 +8,7 @@ use std::{
 
 use tgskk_frontend::{
     broker_inputs::BrokerInputs,
-    broker_protocol::{Op, Request, Snapshot},
+    broker_protocol::{ACTIVE, AI, Op, Request, Snapshot},
     broker_settings::{ReloadBackoff, fingerprint},
 };
 
@@ -392,7 +392,7 @@ unsafe extern "C" fn tgskk_broker_core_begin_key(
                 tgskk_session_context(previous.input.0.as_ptr(), c"".as_ptr(), c"".as_ptr(), 0);
             }
         }
-        let active = request.permissions & 4 != 0;
+        let active = request.permissions & ACTIVE != 0;
         let (left, right) = if active {
             (
                 CString::new(request.context).map_err(|_| c"Invalid broker context")?,
@@ -406,7 +406,7 @@ unsafe extern "C" fn tgskk_broker_core_begin_key(
                 input,
                 left.as_ptr(),
                 right.as_ptr(),
-                u8::from(active && request.permissions & 1 != 0),
+                u8::from(active && request.permissions & AI != 0),
             );
         }
         Ok(())

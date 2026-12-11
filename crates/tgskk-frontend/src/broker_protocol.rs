@@ -8,9 +8,14 @@ const FRAME_LIMIT: usize = 65_536;
 const STRING_LIMIT: usize = 8_192;
 const CONTEXT_LIMIT: usize = 4_096;
 const SELECTING: u32 = 4;
-const RELOAD_DEFERRED: u32 = 32;
+pub(crate) const RELOAD_DEFERRED: u32 = 32;
 const ASCII_MODE: u32 = 4;
 pub(crate) const SHIFT: u32 = 1;
+/// Request permission bits: AI may read the supplied context, the network
+/// may be used, and the request carries the current field's context.
+pub const AI: u32 = 1;
+pub const NETWORK: u32 = 2;
+pub const ACTIVE: u32 = 4;
 const CONTROL: u32 = 4;
 const SPECIAL_KEYS: [u32; 10] = [
     0xff08, 0xff09, 0xff0d, 0xff1b, 0xff51, 0xff52, 0xff53, 0xff54, 0xff55, 0xff56,
@@ -206,10 +211,10 @@ impl<'a> Request<'a> {
             right: reader.string()?,
         };
         reader.end()?;
-        if request.permissions & !7 != 0
+        if request.permissions & !(AI | NETWORK | ACTIVE) != 0
             || request.context.len() > CONTEXT_LIMIT
             || request.right.len() > CONTEXT_LIMIT
-            || (request.permissions & 1 == 0
+            || (request.permissions & AI == 0
                 && (!request.context.is_empty() || !request.right.is_empty()))
         {
             return Err(Error::InvalidPermissions);

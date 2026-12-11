@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "broker_protocol.h"
+#include "tgskk-broker-client.h"
 #include <atomic>
 #include <mutex>
 #include <utility>
@@ -52,8 +53,8 @@ class Input {
   TgskkView cached{};
   std::string diagnostic, lastRemoteError;
   bool transportFailed = false;
-  uint64_t retryAt = 0, retryDelay = 1000, refreshAt = 0;
-  uint64_t rejectedConfig = 0, configRetryAt = 0;
+  std::unique_ptr<TgskkBrokerReconnect, decltype(&tgskk_broker_reconnect_free)>
+      reconnect{tgskk_broker_reconnect_new(), tgskk_broker_reconnect_free};
   void startConnecting();
   void adopt();
   const TgskkView *action(Op, uint32_t = 0, uint32_t = 0);

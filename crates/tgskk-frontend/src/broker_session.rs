@@ -1,10 +1,8 @@
 //! Per-session selection generations and the Windows broker's SKK lookup policy.
 
-use crate::broker_protocol::SHIFT;
+use crate::broker_protocol::{ACTIVE, NETWORK, SHIFT};
 
 const LOOKUP_TIMEOUT_MS: u64 = 3_000;
-const ACTIVE: u32 = 4;
-const NETWORK: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct KeyPolicy {

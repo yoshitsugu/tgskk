@@ -27,7 +27,8 @@ impl ModeChange {
     }
 }
 
-fn mode_label(mode: InputMode) -> &'static str {
+#[must_use]
+pub fn mode_label(mode: InputMode) -> &'static str {
     match mode {
         InputMode::Hiragana => "あ",
         InputMode::Katakana => "ア",
