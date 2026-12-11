@@ -77,8 +77,8 @@ struct State {
   // Kept across sessions so a rebuilt session starts with what the host
   // reported, not with the AI-safe default.
   bool surroundingCapability = false;
-  // From the last render; the key and click handlers recompute the page start
-  // from the current view instead of using this.
+  // From the last render. Clicks check that the list is shown; keys and
+  // clicks decide the candidate from the current view.
   TgskkDisplayState display{};
   guint indicatorTimer = 0;
   ~State() {

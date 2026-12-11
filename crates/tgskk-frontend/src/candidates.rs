@@ -184,8 +184,7 @@ pub fn candidate_key(
             index: candidate_step(count, selected, symbol == KEY_DOWN),
         }),
         _ if list && symbol >= KEY_1 && ((symbol - KEY_1) as usize) < page_size => {
-            let index = candidate_page_start(selected, inline_count, page_size)
-                .wrapping_add((symbol - KEY_1) as usize);
+            let index = display.page_start.wrapping_add((symbol - KEY_1) as usize);
             if index < count {
                 CandidateKey::Select(index)
             } else {

@@ -48,8 +48,9 @@ inline std::size_t candidateStep(std::size_t count, std::size_t selected,
   return tgskk_candidate_step(count, selected, forward ? 1 : 0);
 }
 
-// What an unmodified key does while a candidate is chosen, for hosts that
-// show the first inlineCount candidates inline and the rest in a list.
+// What an unmodified key does while the view is selecting, for hosts that
+// show the first inlineCount candidates inline and the rest in a list. The
+// caller checks view.selecting first.
 inline CandidateMove candidateKey(const TgskkView &view,
                                   std::size_t inlineCount,
                                   std::uint32_t symbol) {
