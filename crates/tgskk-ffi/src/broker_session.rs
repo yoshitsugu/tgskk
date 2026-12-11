@@ -113,6 +113,14 @@ unsafe extern "C" fn tgskk_broker_is_eligible(
 }
 
 #[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_broker_mode_from_label(label: *const std::ffi::c_char) -> u8 {
+    if label.is_null() {
+        return 0;
+    }
+    super::mode_number(unsafe { std::ffi::CStr::from_ptr(label) }.to_bytes())
+}
+
+#[unsafe(no_mangle)]
 extern "C" fn tgskk_broker_is_ascii_passthrough(mode: u32, symbol: u32, modifiers: u32) -> u8 {
     u8::from(is_ascii_passthrough(mode, symbol, modifiers))
 }

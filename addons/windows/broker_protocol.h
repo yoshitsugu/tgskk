@@ -2,7 +2,6 @@
 #pragma once
 #include "../common/candidates.h"
 #include "broker_platform.h"
-#include "tgskk-broker-client.h"
 #include "tgskk-broker-session.h"
 #include "tgskk.h"
 #include <array>
@@ -11,7 +10,6 @@
 namespace tgskk::windows {
 inline constexpr uint64_t keyBudget = 50, helloBudget = 3000;
 inline constexpr uint32_t reloadDeferred = 32;
-inline constexpr uint8_t asciiMode = 4;
 enum class Op : uint32_t {
   Hello,
   Key,

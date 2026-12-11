@@ -596,16 +596,32 @@ unsafe extern "C" fn tgskk_session_set_mode(
     session: *mut TgskkSession,
     mode: u8,
 ) -> *const TgskkView {
-    use tgskk_core::input::InputMode;
-    let mode = match mode {
-        0 => InputMode::Hiragana,
-        1 => InputMode::Katakana,
-        2 => InputMode::HankakuKatakana,
-        3 => InputMode::Zenkaku,
-        4 => InputMode::Ascii,
-        _ => return ptr::null(),
+    let Some(&mode) = MODES.get(usize::from(mode)) else {
+        return ptr::null();
     };
     unsafe { session_call(session, |input| input.set_input_mode(mode)) }
+}
+
+/// Mode numbers shared by `tgskk_session_set_mode` and the broker wire format.
+const MODES: [tgskk_core::input::InputMode; 5] = {
+    use tgskk_core::input::InputMode;
+    [
+        InputMode::Hiragana,
+        InputMode::Katakana,
+        InputMode::HankakuKatakana,
+        InputMode::Zenkaku,
+        InputMode::Ascii,
+    ]
+};
+
+/// The mode number for a view's mode label; unknown labels are hiragana.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn mode_number(label: &[u8]) -> u8 {
+    MODES
+        .iter()
+        .position(|&mode| tgskk_core::input::mode_label(mode).as_bytes() == label)
+        .and_then(|index| u8::try_from(index).ok())
+        .unwrap_or(0)
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_defer_missing(session: *mut TgskkSession, enabled: u8) -> u8 {
@@ -741,6 +757,15 @@ mod tests {
             }
         }
         result
+    }
+
+    #[test]
+    fn mode_numbers_round_trip_through_labels() {
+        for (number, label) in ["あ", "ア", "ｱ", "Ａ", "A"].into_iter().enumerate() {
+            assert_eq!(usize::from(mode_number(label.as_bytes())), number);
+        }
+        assert_eq!(mode_number(b""), 0);
+        assert_eq!(mode_number(b"a"), 0);
     }
 
     #[test]

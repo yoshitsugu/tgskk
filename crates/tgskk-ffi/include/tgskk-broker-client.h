@@ -22,13 +22,13 @@ uint32_t tgskk_broker_classify_reply(uint64_t sequence, uint64_t epoch,
                                      uint8_t failed);
 uint8_t tgskk_broker_runs_locally_after_reload(uint32_t op, uint8_t idle);
 uint32_t tgskk_broker_permissions(uint8_t ai, uint8_t network);
-uint8_t tgskk_broker_mode_from_label(const char *label);
 
-/* Times are the input thread's monotonic milliseconds. */
+/* A reconnect handle belongs to the input that created it and is used only
+ * on that input's thread. Times are that thread's monotonic milliseconds. */
 TgskkBrokerReconnect *tgskk_broker_reconnect_new(void);
 void tgskk_broker_reconnect_free(TgskkBrokerReconnect *reconnect);
-void tgskk_broker_reconnect_started(TgskkBrokerReconnect *reconnect);
-void tgskk_broker_reconnect_recovered(TgskkBrokerReconnect *reconnect);
+void tgskk_broker_reconnect_clear_retry(TgskkBrokerReconnect *reconnect);
+void tgskk_broker_reconnect_reset_backoff(TgskkBrokerReconnect *reconnect);
 uint8_t tgskk_broker_reconnect_retry_due(TgskkBrokerReconnect *reconnect,
                                          uint64_t now);
 uint8_t tgskk_broker_reconnect_refresh_due(TgskkBrokerReconnect *reconnect,

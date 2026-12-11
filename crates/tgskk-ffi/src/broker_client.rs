@@ -1,7 +1,5 @@
-use std::ffi::{CStr, c_char};
-
 use tgskk_frontend::broker_client::{
-    Reconnect, classify_reply, mode_from_label, permissions, runs_locally_after_reload,
+    Reconnect, classify_reply, permissions, runs_locally_after_reload,
 };
 use tgskk_frontend::broker_protocol::Op;
 
@@ -37,14 +35,6 @@ extern "C" fn tgskk_broker_permissions(ai: u8, network: u8) -> u32 {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_mode_from_label(label: *const c_char) -> u8 {
-    if label.is_null() {
-        return 0;
-    }
-    mode_from_label(unsafe { CStr::from_ptr(label) }.to_bytes())
-}
-
-#[unsafe(no_mangle)]
 extern "C" fn tgskk_broker_reconnect_new() -> *mut TgskkBrokerReconnect {
     Box::into_raw(Box::new(TgskkBrokerReconnect(Reconnect::default())))
 }
@@ -57,16 +47,16 @@ unsafe extern "C" fn tgskk_broker_reconnect_free(reconnect: *mut TgskkBrokerReco
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_reconnect_started(reconnect: *mut TgskkBrokerReconnect) {
+unsafe extern "C" fn tgskk_broker_reconnect_clear_retry(reconnect: *mut TgskkBrokerReconnect) {
     if let Some(reconnect) = unsafe { reconnect.as_mut() } {
-        reconnect.0.started();
+        reconnect.0.clear_retry();
     }
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_reconnect_recovered(reconnect: *mut TgskkBrokerReconnect) {
+unsafe extern "C" fn tgskk_broker_reconnect_reset_backoff(reconnect: *mut TgskkBrokerReconnect) {
     if let Some(reconnect) = unsafe { reconnect.as_mut() } {
-        reconnect.0.recovered();
+        reconnect.0.reset_backoff();
     }
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "broker_protocol.h"
+#include "tgskk-broker-client.h"
 #include <atomic>
 #include <mutex>
 #include <utility>

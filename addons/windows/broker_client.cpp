@@ -250,7 +250,7 @@ void Input::startConnecting() {
   if (connecting)
     connecting->stopped = true;
   connecting = connectAsync(config, module, objects);
-  tgskk_broker_reconnect_started(reconnect.get());
+  tgskk_broker_reconnect_clear_retry(reconnect.get());
   if (!connecting)
     diagnostic =
         "Broker connector is busy; local dictionary input remains active";
@@ -280,8 +280,8 @@ void Input::adopt() {
         remote = std::move(ready);
         connecting->stopped = true;
         connecting.reset();
-        tgskk_broker_reconnect_started(reconnect.get());
-        tgskk_broker_reconnect_recovered(reconnect.get());
+        tgskk_broker_reconnect_clear_retry(reconnect.get());
+        tgskk_broker_reconnect_reset_backoff(reconnect.get());
         return;
       } catch (const std::exception &error) {
         diagnostic = error.what();
@@ -300,7 +300,7 @@ void Input::adopt() {
         try {
           config = connecting->config;
           updateFallback(modeFromLabel(current->mode_label));
-          tgskk_broker_reconnect_recovered(reconnect.get());
+          tgskk_broker_reconnect_reset_backoff(reconnect.get());
         } catch (const std::exception &error) {
           config = std::move(previous);
           tgskk_broker_reconnect_reject_settings(reconnect.get(),
@@ -364,7 +364,7 @@ void Input::fail(const std::string &message) {
     diagnostic += "; " + std::string(error.what());
   }
   tgskk_session_set_mode(local.get(), static_cast<uint8_t>(oldMode));
-  tgskk_broker_reconnect_recovered(reconnect.get());
+  tgskk_broker_reconnect_reset_backoff(reconnect.get());
   startConnecting();
 }
 const TgskkView *Input::action(Op op, uint32_t argument, uint32_t modifiers) {
