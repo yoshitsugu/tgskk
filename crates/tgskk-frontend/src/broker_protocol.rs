@@ -10,7 +10,7 @@ const CONTEXT_LIMIT: usize = 4_096;
 const SELECTING: u32 = 4;
 const RELOAD_DEFERRED: u32 = 32;
 const ASCII_MODE: u32 = 4;
-const SHIFT: u32 = 1;
+pub(crate) const SHIFT: u32 = 1;
 const CONTROL: u32 = 4;
 const SPECIAL_KEYS: [u32; 10] = [
     0xff08, 0xff09, 0xff0d, 0xff1b, 0xff51, 0xff52, 0xff53, 0xff54, 0xff55, 0xff56,

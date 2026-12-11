@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "broker_queue.h"
 #include "broker_rendezvous.h"
+#include "tgskk-broker-session.h"
 #include "../common/candidates.h"
 #include <atomic>
 #include <chrono>
@@ -309,8 +310,6 @@ struct Session {
   std::shared_ptr<Engine> engine;
   TgskkSession *input;
   std::shared_ptr<Client> client;
-  uint64_t generation = 1, pendingSince = 0;
-  std::string pendingReading;
   Session(TgskkSession *value, std::shared_ptr<Client> owner,
           std::shared_ptr<Engine> settings)
       : engine(std::move(settings)), input(value), client(std::move(owner)) {}
@@ -452,8 +451,8 @@ public:
       const TgskkView *view = tgskk_session_view(session.input);
       if (!view)
         throw std::runtime_error("Invalid input session");
-      const auto oldReading = std::string(view->preedit);
       if (q.op == Op::Key) {
+        const auto oldReading = std::string(view->preedit);
         lastKey = monotonicMillis();
         ++processedKeys;
         if (foreground != job.client.get()) {
@@ -466,54 +465,35 @@ public:
         tgskk_session_context(session.input, active ? q.context.c_str() : "",
                               active ? q.right.c_str() : "",
                               active && (q.permissions & 1));
-        bool network = active && (q.permissions & 2);
-        auto modifiers = q.modifiers;
-        if (session.pendingSince && q.argument == ' ' &&
-            (q.modifiers == TGSKK_MOD_SHIFT ||
-             monotonicMillis() - session.pendingSince >= 3000)) {
-          network = false;
-          if (q.modifiers == TGSKK_MOD_SHIFT)
-            modifiers = 0;
-        }
-        tgskk_session_network_allowed(session.input, network);
-        view = tgskk_session_key(session.input, q.argument, modifiers, 0);
-        const bool pending =
-            network && tgskk_session_lookup_pending(session.input);
-        if (pending && view) {
-          if (!session.pendingSince || session.pendingReading != oldReading)
-            session.pendingSince = monotonicMillis();
-          session.pendingReading = view ? view->preedit : oldReading;
-        } else {
-          session.pendingSince = 0;
-          session.pendingReading.clear();
-        }
-        ++session.generation;
+        const auto policy = tgskk_broker_key_policy(
+            session.input, q.permissions, q.argument, q.modifiers,
+            q.argument == ' ' && q.modifiers != TGSKK_MOD_SHIFT
+                ? monotonicMillis()
+                : lastKey);
+        tgskk_session_network_allowed(session.input, policy.network);
+        const bool succeeded =
+            tgskk_session_key(session.input, q.argument, policy.modifiers, 0) !=
+            nullptr;
+        view = tgskk_broker_finish_key(
+            session.input, oldReading.c_str(), succeeded, policy.network,
+            succeeded && policy.network ? monotonicMillis() : 0);
       } else if (q.op == Op::Choose || q.op == Op::Select) {
-        if (q.generation != session.generation || !view->selecting ||
-            q.argument >= view->candidate_count)
+        if (!tgskk_broker_select(session.input, q.generation, q.argument,
+                                 q.op == Op::Select, &view))
           throw std::runtime_error("Stale candidate selection");
-        view = q.op == Op::Choose
-                   ? tgskk_session_choose(session.input, q.argument)
-                   : tgskk_session_select(session.input, q.argument);
-        ++session.generation;
       } else if (q.op == Op::Reset || q.op == Op::Mode) {
         if (q.op == Op::Mode && q.argument > 4)
           throw std::runtime_error("Invalid input mode");
-        tgskk_session_context(session.input, "", "", 0);
-        tgskk_session_network_allowed(session.input, 0);
-        view = q.op == Op::Reset
-                   ? tgskk_session_reset(session.input)
-                   : tgskk_session_set_mode(session.input,
-                                            static_cast<uint8_t>(q.argument));
-        session.pendingSince = 0;
-        ++session.generation;
+        view = tgskk_broker_reset_or_set_mode(session.input, q.op == Op::Mode,
+                                              static_cast<uint8_t>(q.argument));
       } else if (q.op == Op::Flush)
         scheduleSave(true);
       if (!view)
         throw std::runtime_error(tgskk_session_error(session.input));
       if (view->candidate_count > 1000000)
         throw std::runtime_error("Candidate count limit");
-      reply.generation = session.generation;
+      const auto status = tgskk_broker_session_status(session.input);
+      reply.generation = status.generation;
       reply.count = static_cast<uint32_t>(view->candidate_count);
       reply.selected = static_cast<uint32_t>(view->selected);
       reply.start = static_cast<uint32_t>(
@@ -527,7 +507,7 @@ public:
       reply.flags = (action && view->consumed ? 1 : 0) |
                     (action && view->mode_changed ? 2 : 0) |
                     (view->selecting ? 4 : 0) | (view->zenz_applied ? 8 : 0) |
-                    (session.pendingSince ? 16 : 0);
+                    (status.pending ? 16 : 0);
       if (action)
         reply.committed = view->committed;
       for (size_t i = reply.start;
