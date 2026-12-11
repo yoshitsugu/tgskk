@@ -398,13 +398,12 @@ static void clicked(IBusEngine *engine, guint index, guint button, guint) {
   if (!v || !v->selecting || index >= tgskk::candidatePageSize) {
     return;
   }
-  const auto offset =
-      tgskk::displayState(
-          *v, static_cast<size_t>(resources->config.inlineCandidates))
-          .offset;
-  const auto target = tgskk::candidatePageStart(v->selected, offset) + index;
-  if (target < v->candidate_count) {
-    render(engine, tgskk_session_select(s.session, target));
+  // A click on row n of the visible page selects like the number key n + 1.
+  const auto move = tgskk::candidateKey(
+      *v, static_cast<size_t>(resources->config.inlineCandidates),
+      IBUS_KEY_1 + index);
+  if (move.kind == tgskk::CandidateMoveKind::Select) {
+    apply(engine, move);
   }
 }
 static void destroy(IBusObject *object) {

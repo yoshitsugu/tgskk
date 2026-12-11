@@ -247,6 +247,13 @@ int main() {
   g_object_unref(table);
   klass->candidate_clicked(one, 1, 1, 0);
   g_assert_true(committed() == clicked);
+  sequence(one, "Ichiran ");
+  // Space past the last list page registers a new word.
+  for (int i = 0; i < 32 && preedit().find("【") == std::string::npos; ++i)
+    key(one, IBUS_KEY_space);
+  g_assert_true(preedit().find("【") != std::string::npos);
+  klass->reset(one);
+  flush();
   sequence(one, "Kanji");
   klass->focus_out(one);
   klass->focus_in(two);

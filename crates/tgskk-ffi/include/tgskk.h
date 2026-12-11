@@ -247,8 +247,9 @@ TgskkCandidateMove tgskk_candidate_page_move(size_t count, size_t selected,
 size_t tgskk_candidate_step(size_t count, size_t selected, uint8_t forward);
 /* An unmodified key (keysym) while candidate selected of count is chosen, for
  * hosts that show inline_count candidates inline and the rest in a list. Page
- * Up/Down page, Space and x page and 1-9 select only on the visible list, Up
- * and Down step. A STAY result is a consumed key that changes nothing. */
+ * Up/Down page; Space, x and the digits 1 to page_size (at most 9 is
+ * meaningful) act only on the visible list; Up and Down step. STAY is a
+ * consumed key that changes nothing. SESSION's index carries no meaning. */
 TgskkCandidateMove tgskk_candidate_key(size_t count, size_t selected,
                                        size_t inline_count, uint32_t symbol,
                                        size_t page_size);

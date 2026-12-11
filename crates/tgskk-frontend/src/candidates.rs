@@ -4,6 +4,8 @@
 //! pages of `page_size`. All arithmetic reproduces the previous C++ unsigned
 //! arithmetic, so wrapping is intended and must not panic in debug builds.
 
+use crate::display::display_state;
+
 pub const CANDIDATE_PAGE_SIZE: usize = 7;
 pub const DEFAULT_INLINE_CANDIDATES: usize = 4;
 
@@ -147,7 +149,8 @@ const KEY_PAGE_DOWN: u32 = 0xff56;
 
 /// Decides an unmodified key (X11 keysym) while candidate `selected` of
 /// `count` is chosen. Page Up/Down page from anywhere; Space and x page and
-/// numbers select only while the list is visible; the arrows step.
+/// the numbers 1 to `page_size` select only while the list is visible, as
+/// [`display_state`] decides it; the arrows step.
 #[must_use]
 pub fn candidate_key(
     count: usize,
@@ -159,7 +162,8 @@ pub fn candidate_key(
     if count == 0 {
         return CandidateKey::Session;
     }
-    let list = selected >= inline_count;
+    let display = display_state(true, count, selected, inline_count, page_size);
+    let list = display.visible;
     let page = |forward, register_at_end| {
         CandidateKey::Move(candidate_page_move(
             count,
@@ -434,8 +438,10 @@ mod tests {
         assert_eq!(DEFAULT_INLINE_CANDIDATES, 4);
     }
 
-    /// The Windows `keyView` decision before this change, kept as an
-    /// independent reference. `None` is a key passed to the session.
+    /// The key dispatch of the Windows `keyView` before this change. It calls
+    /// the same paging functions, so it checks only which key leads where;
+    /// the paging itself is checked by `check_move`. `None` is a key passed to
+    /// the session.
     fn windows_key(
         count: usize,
         selected: usize,
