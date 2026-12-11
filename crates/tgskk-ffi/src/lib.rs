@@ -244,11 +244,6 @@ impl TgskkSession {
 }
 
 impl TgskkSession {
-    /// The current view, or `None` once the session is poisoned.
-    fn view(&self) -> Option<&TgskkView> {
-        (!self.poisoned).then_some(&self.view)
-    }
-
     /// Runs `action` and updates the view. A failure or panic poisons the
     /// session and leaves its message in `error`.
     fn act(&mut self, action: impl FnOnce(&mut Self) -> InputOutcome) -> Option<&TgskkView> {
@@ -704,8 +699,8 @@ unsafe extern "C" fn tgskk_session_reset(session: *mut TgskkSession) -> *const T
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_session_view(session: *const TgskkSession) -> *const TgskkView {
     unsafe { session.as_ref() }
-        .filter(|session| session.view().is_some())
-        .map_or(ptr::null(), |session| &raw const session.view)
+        .filter(|s| !s.poisoned)
+        .map_or(ptr::null(), |s| &raw const s.view)
 }
 
 #[unsafe(no_mangle)]
@@ -1205,11 +1200,11 @@ mod tests {
     fn panic_is_contained_and_poisoned_session_cannot_be_reused() {
         let fixture = Fixture::new();
         unsafe {
-            assert!(
-                (*fixture.session)
-                    .act(|_| panic!("injected failure"))
-                    .is_none()
-            );
+            let session = fixture
+                .session
+                .as_mut()
+                .expect("the fixture opens a session");
+            assert!(session.act(|_| panic!("injected failure")).is_none());
             assert!(message(tgskk_session_error(fixture.session)).contains("Rust panic"));
             assert!(tgskk_session_key(fixture.session, 97, 0, 0).is_null());
             assert!(tgskk_session_view(fixture.session).is_null());

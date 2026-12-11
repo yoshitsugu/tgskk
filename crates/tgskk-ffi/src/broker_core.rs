@@ -93,7 +93,7 @@ fn usable_session<'a>(
     if session.engine.dictionary.fingerprint != request.fingerprint {
         return Err(c"Session configuration mismatch");
     }
-    if session.input.view().is_none() {
+    if session.input.poisoned {
         return Err(c"Invalid input session");
     }
     Ok(session)
