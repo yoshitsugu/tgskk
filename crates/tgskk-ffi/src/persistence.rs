@@ -118,7 +118,7 @@ impl Drop for TgskkSaver {
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_runtime_saver_new(
+pub(super) unsafe extern "C" fn tgskk_runtime_saver_new(
     runtime: *const TgskkRuntime,
     error: *mut *mut c_char,
 ) -> *mut TgskkSaver {
@@ -204,7 +204,7 @@ unsafe extern "C" fn tgskk_saver_idle(saver: *const TgskkSaver) -> u8 {
     u8::from(unsafe { saver.as_ref() }.is_some_and(TgskkSaver::idle))
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_saver_free(saver: *mut TgskkSaver) {
+pub(super) unsafe extern "C" fn tgskk_saver_free(saver: *mut TgskkSaver) {
     if !saver.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe { drop(Box::from_raw(saver)) }));
     }
