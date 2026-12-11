@@ -2,7 +2,7 @@ use std::{
     cell::RefCell,
     ffi::{CStr, CString, c_char},
     panic::{AssertUnwindSafe, catch_unwind},
-    ptr::{self, NonNull},
+    ptr,
     rc::{Rc, Weak},
 };
 
@@ -13,38 +13,18 @@ use tgskk_frontend::{
 };
 
 use super::{
-    TgskkRuntime, TgskkSession,
-    broker_dictionaries::{
-        TgskkBrokerDictionaries, tgskk_broker_dictionaries_diagnostic,
-        tgskk_broker_dictionaries_runtime, tgskk_broker_dictionaries_saver,
-    },
+    Contained, TgskkRuntime, TgskkSession,
+    broker_dictionaries::TgskkBrokerDictionaries,
     broker_protocol::{
         Bytes, FAILED_FRAME, Frame, RequestView, candidate_page, input_snapshot, own_frame,
     },
-    broker_services::{
-        TgskkBrokerServices, tgskk_broker_services_attach, tgskk_broker_services_status,
-    },
-    broker_session::{fill_session_eligibility, reset_or_set_mode, select},
-    persistence::{
-        tgskk_broker_save_can_release, tgskk_broker_save_status, tgskk_broker_save_tick,
-        tgskk_saver_idle,
-    },
-    skkserv::tgskk_session_network_allowed,
-    tgskk_runtime_free, tgskk_runtime_with_dictionary, tgskk_session_context,
-    tgskk_session_defer_missing, tgskk_session_error, tgskk_session_free, tgskk_session_key,
-    tgskk_session_new, tgskk_session_view,
+    broker_services::TgskkBrokerServices,
+    persistence::TgskkSaver,
+    report, runtime_with_dictionary,
 };
 
-struct AlternateDictionary(NonNull<TgskkRuntime>);
-
-impl Drop for AlternateDictionary {
-    fn drop(&mut self) {
-        unsafe { tgskk_runtime_free(self.0.as_ptr()) };
-    }
-}
-
 struct PreparedEngine {
-    alternate: Option<AlternateDictionary>,
+    alternate: Option<Contained<TgskkRuntime>>,
     store: Rc<TgskkBrokerDictionaries>,
     fingerprint: u64,
     inline_candidates: u32,
@@ -60,16 +40,8 @@ struct Engine {
     services: Rc<Services>,
 }
 
-struct OwnedSession(NonNull<TgskkSession>);
-
-impl Drop for OwnedSession {
-    fn drop(&mut self) {
-        unsafe { tgskk_session_free(self.0.as_ptr()) };
-    }
-}
-
 struct Session {
-    input: OwnedSession,
+    input: Contained<TgskkSession>,
     engine: Rc<Engine>,
 }
 
@@ -102,30 +74,29 @@ impl TgskkBrokerCore {
     fn store(&self, token: *const TgskkBrokerDictionaries) -> Option<&Rc<TgskkBrokerDictionaries>> {
         self.stores.iter().find(|store| Rc::as_ptr(store) == token)
     }
+}
 
-    fn save(&self, force: bool, now: u64) {
-        for store in &self.stores {
-            unsafe {
-                tgskk_broker_save_tick(
-                    tgskk_broker_dictionaries_saver(Rc::as_ptr(store)),
-                    u8::from(force),
-                    self.last_key,
-                    now,
-                );
-            }
-        }
+fn save(stores: &[Rc<TgskkBrokerDictionaries>], force: bool, last_key: u64, now: u64) {
+    for store in stores {
+        store.save(force, last_key, now);
     }
+}
 
-    fn session(&self, id: u64, request: &Request<'_>) -> Result<&Session, &'static CStr> {
-        let session = self.inputs.get(id).ok_or(c"Session is not initialized")?;
-        if session.engine.dictionary.fingerprint != request.fingerprint {
-            return Err(c"Session configuration mismatch");
-        }
-        if unsafe { tgskk_session_view(session.input.0.as_ptr()) }.is_null() {
-            return Err(c"Invalid input session");
-        }
-        Ok(session)
+/// The input `id` when it was built for the request's configuration and is
+/// not poisoned.
+fn usable_session<'a>(
+    inputs: &'a mut BrokerInputs<Session>,
+    id: u64,
+    request: &Request<'_>,
+) -> Result<&'a mut Session, &'static CStr> {
+    let session = inputs.get_mut(id).ok_or(c"Session is not initialized")?;
+    if session.engine.dictionary.fingerprint != request.fingerprint {
+        return Err(c"Session configuration mismatch");
     }
+    if session.input.poisoned {
+        return Err(c"Invalid input session");
+    }
+    Ok(session)
 }
 
 #[unsafe(no_mangle)]
@@ -193,10 +164,10 @@ unsafe extern "C" fn tgskk_broker_core_check_reload(
     if loads_dictionary == 0 {
         return 0;
     }
-    if core.inputs.any(|session| {
-        let input = unsafe { session.input.0.as_ref() };
-        input.poisoned || !input.preedit.as_bytes().is_empty()
-    }) {
+    if core
+        .inputs
+        .any(|session| session.input.poisoned || !session.input.preedit.as_bytes().is_empty())
+    {
         return 2;
     }
     3
@@ -237,18 +208,14 @@ unsafe extern "C" fn tgskk_broker_core_prepare_engine(
     let alternate = if dictionary.is_null() {
         None
     } else {
-        let runtime = unsafe {
-            tgskk_runtime_with_dictionary(
-                tgskk_broker_dictionaries_runtime(Rc::as_ptr(store)),
-                dictionary,
-                encoding,
-                error,
-            )
-        };
-        let Some(runtime) = NonNull::new(runtime) else {
+        let Some(runtime) = (unsafe {
+            report(error, || {
+                runtime_with_dictionary(store.runtime(), dictionary, encoding)
+            })
+        }) else {
             return ptr::null_mut();
         };
-        Some(AlternateDictionary(runtime))
+        Some(Contained::new(runtime))
     };
     Box::into_raw(Box::new(PreparedEngine {
         alternate,
@@ -309,24 +276,21 @@ unsafe extern "C" fn tgskk_broker_core_remove(core: &mut TgskkBrokerCore, id: u6
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_broker_core_tick(core: &mut TgskkBrokerCore, now: u64) {
-    core.save(false, now);
+    save(&core.stores, false, core.last_key, now);
     core.engines.retain(|engine| engine.strong_count() != 0);
     core.stores.retain(|store| {
-        Rc::strong_count(store) != 1
-            || unsafe {
-                tgskk_broker_save_can_release(tgskk_broker_dictionaries_saver(Rc::as_ptr(store)))
-                    == 0
-            }
+        Rc::strong_count(store) != 1 || !store.saver().is_none_or(|saver| saver.can_release())
     });
 }
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_broker_core_flush(core: &TgskkBrokerCore, now: u64) -> u8 {
-    core.save(true, now);
-    u8::from(core.stores.iter().all(|store| {
-        let saver = unsafe { tgskk_broker_dictionaries_saver(Rc::as_ptr(store)) };
-        saver.is_null() || unsafe { tgskk_saver_idle(saver) != 0 }
-    }))
+    save(&core.stores, true, core.last_key, now);
+    u8::from(
+        core.stores
+            .iter()
+            .all(|store| store.saver().is_none_or(|saver| saver.idle())),
+    )
 }
 
 #[unsafe(no_mangle)]
@@ -355,21 +319,17 @@ unsafe extern "C" fn tgskk_broker_core_connect(
     let Some(engine) = core.engine(fingerprint) else {
         return 0;
     };
-    let runtime = engine.dictionary.alternate.as_ref().map_or_else(
-        || unsafe { tgskk_broker_dictionaries_runtime(Rc::as_ptr(&engine.dictionary.store)) },
-        |alternate| alternate.0.as_ptr(),
-    );
-    let input = unsafe { tgskk_session_new(runtime, error) };
-    let Some(input) = NonNull::new(input).map(OwnedSession) else {
+    let runtime = engine
+        .dictionary
+        .alternate
+        .as_deref()
+        .unwrap_or_else(|| engine.dictionary.store.runtime());
+    let Some(mut input) = (unsafe { report(error, || TgskkSession::open(runtime)) }) else {
         return 0;
     };
-    unsafe {
-        tgskk_broker_services_attach(
-            &raw const **engine.services.resources.borrow(),
-            input.0.as_ptr(),
-        );
-        tgskk_session_defer_missing(input.0.as_ptr(), 1);
-    }
+    engine.services.resources.borrow().attach(&mut input);
+    input.set_defer_missing(true);
+    let input = Contained::new(input);
     u8::from(core.inputs.insert(id, || Session { input, engine }))
 }
 
@@ -384,31 +344,29 @@ unsafe extern "C" fn tgskk_broker_core_begin_key(
         return c"Invalid broker request".as_ptr();
     };
     let Err(error) = catch_unwind(AssertUnwindSafe(|| -> Result<(), &CStr> {
-        let input = core.session(id, &request)?.input.0.as_ptr();
+        // Checked before anything changes: a rejected request neither counts as
+        // a key nor clears the previous input's context.
+        usable_session(&mut core.inputs, id, &request)?;
         core.last_key = now;
         let activation = core.inputs.key(id).ok_or(c"Session is not initialized")?;
-        if let Some(previous) = activation.previous.and_then(|id| core.inputs.get(id)) {
-            unsafe {
-                tgskk_session_context(previous.input.0.as_ptr(), c"".as_ptr(), c"".as_ptr(), 0);
-            }
+        if let Some(previous) = activation.previous.and_then(|id| core.inputs.get_mut(id)) {
+            previous.input.set_context("", "", false);
         }
         let active = request.permissions & ACTIVE != 0;
-        let (left, right) = if active {
-            (
-                CString::new(request.context).map_err(|_| c"Invalid broker context")?,
-                CString::new(request.right).map_err(|_| c"Invalid broker context")?,
-            )
-        } else {
-            (CString::default(), CString::default())
-        };
-        unsafe {
-            tgskk_session_context(
-                input,
-                left.as_ptr(),
-                right.as_ptr(),
-                u8::from(active && request.permissions & AI != 0),
-            );
+        if active && (request.context.contains('\0') || request.right.contains('\0')) {
+            return Err(c"Invalid broker context");
         }
+        let enabled = active && request.permissions & AI != 0;
+        let (left, right) = if enabled {
+            (request.context, request.right)
+        } else {
+            ("", "")
+        };
+        let input = core
+            .inputs
+            .get_mut(id)
+            .ok_or(c"Session is not initialized")?;
+        input.input.set_context(left, right, enabled);
         Ok(())
     }))
     .unwrap_or(Err(c"Rust panic in broker key setup")) else {
@@ -443,29 +401,34 @@ unsafe extern "C" fn tgskk_broker_core_key(
     let Some(session) = core.inputs.get_mut(id) else {
         return failed;
     };
-    let input = session.input.0.as_ptr();
-    let (policy, continues_lookup) = {
-        let input = unsafe { &*input };
-        (
-            input.broker.key_policy(
-                request.permissions,
-                request.argument,
-                request.modifiers,
-                now,
-            ),
-            input
-                .broker
-                .continues_lookup(input.preedit.to_str().unwrap_or_default()),
-        )
-    };
-    unsafe { tgskk_session_network_allowed(input, u8::from(policy.network)) };
-    let succeeded =
-        !unsafe { tgskk_session_key(input, request.argument, policy.modifiers, 0) }.is_null();
+    let input = &mut *session.input;
+    let policy = input.broker.key_policy(
+        request.permissions,
+        request.argument,
+        request.modifiers,
+        now,
+    );
+    let continues_lookup = input
+        .broker
+        .continues_lookup(input.preedit.to_str().unwrap_or_default());
+    input.set_network_allowed(policy.network);
+    let succeeded = input
+        .key(request.argument, policy.modifiers, false)
+        .is_some();
     KeyResult {
         succeeded: u8::from(succeeded),
         network: u8::from(policy.network),
         continues_lookup: u8::from(continues_lookup),
     }
+}
+
+fn failure_frame(epoch: u64, sequence: u64, error: &CStr) -> Frame {
+    let Ok(error) = error.to_str() else {
+        return FAILED_FRAME;
+    };
+    Snapshot::failure(sequence, epoch, error)
+        .encode()
+        .map_or(FAILED_FRAME, own_frame)
 }
 
 #[unsafe(no_mangle)]
@@ -474,12 +437,7 @@ unsafe extern "C" fn tgskk_broker_core_failure(
     sequence: u64,
     error: *const c_char,
 ) -> Frame {
-    let Ok(error) = unsafe { CStr::from_ptr(error) }.to_str() else {
-        return FAILED_FRAME;
-    };
-    Snapshot::failure(sequence, epoch, error)
-        .encode()
-        .map_or(FAILED_FRAME, own_frame)
+    failure_frame(epoch, sequence, unsafe { CStr::from_ptr(error) })
 }
 
 #[unsafe(no_mangle)]
@@ -489,28 +447,27 @@ extern "C" fn tgskk_broker_core_deferred(epoch: u64, sequence: u64) -> Frame {
         .map_or(FAILED_FRAME, own_frame)
 }
 
-fn session_error(input: *mut TgskkSession) -> CString {
-    unsafe { CStr::from_ptr(tgskk_session_error(input)) }.into()
-}
-
 fn dispatch(
-    core: &TgskkBrokerCore,
+    core: &mut TgskkBrokerCore,
     id: u64,
     request: &Request<'_>,
     key: KeyResult,
     now: u64,
 ) -> Result<Frame, CString> {
+    let (epoch, last_key, processed_keys) =
+        (core.epoch, core.last_key, core.inputs.processed_keys());
     // A failed Key still advances the generation and clears its pending lookup.
     let session = if request.op == Op::Key {
-        core.inputs.get(id).ok_or(c"Session is not initialized")?
+        core.inputs
+            .get_mut(id)
+            .ok_or(c"Session is not initialized")?
     } else {
-        core.session(id, request)?
+        usable_session(&mut core.inputs, id, request)?
     };
-    let input = session.input.0.as_ptr();
+    let input = &mut *session.input;
     match request.op {
         Op::Hello | Op::Status => {}
         Op::Key => {
-            let input = unsafe { &mut *input };
             let reading = (key.succeeded != 0
                 && key.network != 0
                 && !input.poisoned
@@ -521,78 +478,60 @@ fn dispatch(
                 .broker
                 .finish_key(key.continues_lookup != 0, reading, now);
             if key.succeeded == 0 {
-                return Err(session_error(input));
+                return Err(input.error.clone());
             }
         }
         Op::Choose | Op::Select => {
-            let mut view = ptr::null();
-            let valid = unsafe {
-                select(
-                    input,
+            let selected = input
+                .broker_select(
                     request.generation,
                     request.argument as usize,
-                    u8::from(request.op == Op::Select),
-                    &raw mut view,
+                    request.op == Op::Select,
                 )
-            };
-            if valid == 0 {
-                return Err(c"Stale candidate selection".into());
-            }
-            if view.is_null() {
-                return Err(session_error(input));
+                .ok_or(c"Stale candidate selection")?;
+            if !selected {
+                return Err(input.error.clone());
             }
         }
         Op::Reset | Op::Mode => {
             let mode = u8::try_from(request.argument)
                 .ok()
                 .filter(|mode| *mode <= 4);
-            let set_mode = request.op == Op::Mode;
-            if set_mode && mode.is_none() {
-                return Err(c"Invalid input mode".into());
-            }
-            if unsafe { reset_or_set_mode(input, u8::from(set_mode), mode.unwrap_or_default()) }
-                .is_null()
-            {
-                return Err(session_error(input));
+            let mode = if request.op == Op::Mode {
+                Some(mode.ok_or(c"Invalid input mode")?)
+            } else {
+                None
+            };
+            if !input.reset_or_set_mode(mode) {
+                return Err(input.error.clone());
             }
         }
-        Op::Flush => core.save(true, now),
+        Op::Flush => save(&core.stores, true, last_key, now),
     }
-    let page = candidate_page(
-        unsafe { &*input },
-        session.engine.dictionary.inline_candidates,
-    )?;
-    let mut eligibility = [0; 32];
-    let valid = unsafe { fill_session_eligibility(input, &raw mut eligibility) } != 0;
-    let input = unsafe { &*input };
-    let Some(mut view) = input_snapshot(input, request.sequence, core.epoch, request.op, page)
-    else {
+    let page = candidate_page(input, session.engine.dictionary.inline_candidates)?;
+    let eligibility = input.eligibility();
+    let input = &*session.input;
+    let Some(mut view) = input_snapshot(input, request.sequence, epoch, request.op, page) else {
         return Ok(FAILED_FRAME);
     };
-    view.eligibility = eligibility;
-    if !valid {
+    let Some(eligibility) = eligibility else {
         view.failed = true;
         view.error = input.error.to_str().unwrap_or_default();
         return Ok(view.encode().map_or(FAILED_FRAME, own_frame));
-    }
+    };
+    view.eligibility = eligibility;
     let mut services = session.engine.services.resources.borrow_mut();
-    let services = unsafe { tgskk_broker_services_status(&raw mut **services) };
-    let store = Rc::as_ptr(&session.engine.dictionary.store);
-    let save = unsafe { tgskk_broker_save_status(tgskk_broker_dictionaries_saver(store)) };
-    let diagnostic = unsafe {
-        [
-            save.error,
-            services.diagnostic,
-            tgskk_broker_dictionaries_diagnostic(store),
-        ]
-        .map(|error| CStr::from_ptr(error))
+    let (ai, service_error) = services.status();
+    let store = &session.engine.dictionary.store;
+    let saver = store.saver();
+    let (persistence, save_error) = saver.as_deref().map_or((3, c""), TgskkSaver::broker_status);
+    let diagnostic = [save_error, service_error, store.diagnostic()]
         .into_iter()
         .find(|error| !error.is_empty())
-        .unwrap_or(c"")
-    };
-    view.processed_keys = core.inputs.processed_keys();
-    view.ai = services.ai;
-    view.persistence = save.status;
+        .unwrap_or(c"");
+    view.processed_keys = processed_keys;
+    view.ai = ai;
+    view.persistence = persistence;
     let Ok(diagnostic) = diagnostic.to_str() else {
         return Ok(FAILED_FRAME);
     };
@@ -602,7 +541,7 @@ fn dispatch(
 
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_broker_core_reply(
-    core: &TgskkBrokerCore,
+    core: &mut TgskkBrokerCore,
     id: u64,
     request: &RequestView,
     key: KeyResult,
@@ -611,11 +550,10 @@ unsafe extern "C" fn tgskk_broker_core_reply(
     let Ok(request) = (unsafe { request.request() }) else {
         return FAILED_FRAME;
     };
+    let epoch = core.epoch;
     match catch_unwind(AssertUnwindSafe(|| dispatch(core, id, &request, key, now))) {
         Ok(Ok(frame)) => frame,
-        Ok(Err(error)) => unsafe {
-            tgskk_broker_core_failure(core.epoch, request.sequence, error.as_ptr())
-        },
+        Ok(Err(error)) => failure_frame(epoch, request.sequence, &error),
         Err(_) => FAILED_FRAME,
     }
 }

@@ -7,7 +7,7 @@ use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use tgskk_frontend::broker_protocol::{ACTIVE, AI, Op, Request, Snapshot};
+use tgskk_frontend::broker_protocol::{ACTIVE, AI, NETWORK, Op, Request, Snapshot, is_eligible};
 
 use super::{
     KeyResult, PreparedEngine, TgskkBrokerCore, tgskk_broker_core_add_store,
@@ -23,13 +23,17 @@ use crate::broker_dictionaries::{
     TgskkBrokerDictionaries, tgskk_broker_dictionaries_new, tgskk_broker_dictionaries_saver,
 };
 use crate::broker_protocol::{Bytes, Frame, RequestView};
-use crate::broker_services::{TgskkBrokerServices, tgskk_broker_services_new};
+use crate::broker_services::{
+    ServerConfig, TgskkBrokerServices, tgskk_broker_services_new, tgskk_broker_services_open_server,
+};
 use crate::tgskk_string_free;
 
 const INLINE_CANDIDATES: u32 = 4;
 const CONSUMED: u32 = 1;
 const MODE_CHANGED: u32 = 2;
 const SELECTING: u32 = 4;
+const LOOKUP_PENDING: u32 = 16;
+const BACK_SPACE: u32 = 0xff08;
 const RELOAD_DEFERRED: u32 = 32;
 // `TGSKK_BROKER_RELOAD_*` in crates/tgskk-ffi/include/tgskk-broker-core.h.
 const RELOAD_WITHOUT_PAUSE: u32 = 0;
@@ -89,6 +93,7 @@ struct Reply {
     preedit: String,
     error: String,
     candidates: Vec<String>,
+    eligibility: [u8; 32],
 }
 
 fn decode(frame: Frame) -> Reply {
@@ -114,6 +119,7 @@ fn decode(frame: Frame) -> Reply {
             .iter()
             .map(|candidate| candidate.text.to_owned())
             .collect(),
+        eligibility: snapshot.eligibility,
     }
 }
 
@@ -255,7 +261,8 @@ impl Broker {
             assert!(error.is_none(), "{error:?}");
             key = unsafe { tgskk_broker_core_key(self.core_mut(), id, &view, KEY_TIME + 1) };
         }
-        let frame = unsafe { tgskk_broker_core_reply(self.core(), id, &view, key, KEY_TIME + 2) };
+        let frame =
+            unsafe { tgskk_broker_core_reply(self.core_mut(), id, &view, key, KEY_TIME + 2) };
         self.request.sequence += 1;
         decode(frame)
     }
@@ -479,11 +486,17 @@ fn choose_moves_the_selection_without_committing() {
 #[test]
 fn reset_and_mode_clear_the_composition() {
     let mut broker = connected();
-    assert_ne!(broker.keys("Ka").preedit, "");
+    let composing = broker.keys("Ka");
+    assert_ne!(composing.preedit, "");
+    // The reply tells the client which keys to hand over: BackSpace edits
+    // the composition, and does nothing once it is gone.
+    let back_space = |reply: &Reply| is_eligible(reply.mode, &reply.eligibility, BACK_SPACE, 0);
+    assert!(back_space(&composing));
     let reset = broker.exchange(Op::Reset);
     assert!(!reset.failed);
     assert_eq!(reset.preedit, "");
     assert_eq!(reset.committed, "");
+    assert!(!back_space(&reset));
 
     assert_ne!(broker.keys("Ka").preedit, "");
     let katakana = broker.exchange_with(1, Op::Mode, 1, 0);
@@ -536,6 +549,12 @@ fn begin_key_rejects_nul_context_for_the_active_input() {
     assert_eq!(broker.begin_key(1), None);
 
     broker.request.context = "\0";
+    assert_eq!(
+        broker.begin_key(1).as_deref(),
+        Some("Invalid broker context")
+    );
+    broker.request.context = "左";
+    broker.request.right = "\0";
     assert_eq!(
         broker.begin_key(1).as_deref(),
         Some("Invalid broker context")
@@ -672,6 +691,31 @@ fn the_service_diagnostic_comes_before_the_dictionary_one() {
         "{}",
         ready.error
     );
+}
+
+#[test]
+fn a_connected_input_looks_up_missing_words_on_the_services_server() {
+    // The server never answers, so the lookup is left pending.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let services = disabled_services();
+    let config = ServerConfig {
+        helper: ptr::null(),
+        host: c"127.0.0.1".as_ptr(),
+        encoding: c"utf-8".as_ptr(),
+        server_kind: 2,
+        port: listener.local_addr().unwrap().port(),
+    };
+    assert_ne!(
+        unsafe { tgskk_broker_services_open_server(services, &raw const config) },
+        0
+    );
+    let mut broker = Broker::new(1);
+    connect_store(&mut broker, open_store(&dictionary(), None), services);
+    broker.request.permissions = ACTIVE | NETWORK;
+    broker.keys("Hoge");
+    let lookup = broker.exchange_with(1, Op::Key, u32::from(b' '), 0);
+    assert!(!lookup.failed, "{}", lookup.error);
+    assert_ne!(lookup.flags & LOOKUP_PENDING, 0, "{lookup:?}");
 }
 
 #[test]

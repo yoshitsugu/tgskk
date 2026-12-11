@@ -40,8 +40,9 @@ uint32_t tgskk_broker_core_check_reload(const TgskkBrokerCore *core,
                                         uint64_t requested, uint64_t actual,
                                         uint8_t loads_dictionary);
 
-/* Consumes store and returns an identity token. The host keeps the OS writer
- * lock until has_store returns false or the core is destroyed. */
+/* Consumes store and returns an identity token. Values borrowed from store
+ * before this call are invalid after it. The host keeps the OS writer lock
+ * until has_store returns false or the core is destroyed. */
 const TgskkBrokerDictionaries *
 tgskk_broker_core_add_store(TgskkBrokerCore *core,
                             TgskkBrokerDictionaries *store);
@@ -81,8 +82,7 @@ const char *tgskk_broker_core_begin_key(TgskkBrokerCore *core, uint64_t id,
 TgskkBrokerKeyResult tgskk_broker_core_key(TgskkBrokerCore *core, uint64_t id,
                                            const TgskkBrokerRequest *request,
                                            uint64_t now);
-TgskkBrokerFrame tgskk_broker_core_reply(const TgskkBrokerCore *core,
-                                         uint64_t id,
+TgskkBrokerFrame tgskk_broker_core_reply(TgskkBrokerCore *core, uint64_t id,
                                          const TgskkBrokerRequest *request,
                                          TgskkBrokerKeyResult key,
                                          uint64_t now);

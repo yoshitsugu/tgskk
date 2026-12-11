@@ -19,7 +19,7 @@ void tgskk_broker_dictionaries_readonly(TgskkBrokerDictionaries *store,
 
 /* These values borrow the store. A read-only store has a null saver.
  * A read-only load can also replace the borrowed diagnostic. */
-TgskkRuntime *
+const TgskkRuntime *
 tgskk_broker_dictionaries_runtime(const TgskkBrokerDictionaries *store);
 TgskkSaver *
 tgskk_broker_dictionaries_saver(const TgskkBrokerDictionaries *store);
