@@ -1,3 +1,5 @@
+#[cfg(any(windows, test))]
+use super::diagnostic;
 use super::{TgskkRuntime, report};
 use std::ffi::c_char;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -14,7 +16,47 @@ struct Completed {
     saved: Vec<(usize, SaveVersion)>,
     errors: Vec<String>,
 }
+#[cfg(any(windows, test))]
+#[derive(Default)]
+struct BrokerSave {
+    last_attempt: u64,
+    error: std::ffi::CString,
+}
+
+#[cfg(any(windows, test))]
+impl BrokerSave {
+    fn start(&mut self, force: bool, last_input: u64, now: u64) -> bool {
+        if !force
+            && (now.wrapping_sub(last_input) < 1_000 || now.wrapping_sub(self.last_attempt) < 1_000)
+        {
+            return false;
+        }
+        self.last_attempt = now;
+        true
+    }
+
+    fn record(&mut self, result: Result<(), String>, idle: bool) {
+        match result {
+            Err(error) => self.error = diagnostic(&error),
+            Ok(()) if idle => self.error = std::ffi::CString::default(),
+            Ok(()) => {}
+        }
+    }
+
+    fn status(&self, idle: impl FnOnce() -> bool) -> u32 {
+        if !self.error.as_bytes().is_empty() {
+            3
+        } else if idle() {
+            2
+        } else {
+            1
+        }
+    }
+}
+
 pub(super) struct TgskkSaver {
+    #[cfg(any(windows, test))]
+    broker: BrokerSave,
     dictionaries: Vec<Arc<CskkDictionary>>,
     commands: mpsc::SyncSender<Command>,
     completed: mpsc::Receiver<Completed>,
@@ -22,6 +64,14 @@ pub(super) struct TgskkSaver {
     pending: bool,
 }
 impl TgskkSaver {
+    fn idle(&self) -> bool {
+        !self.pending
+            && self
+                .dictionaries
+                .iter()
+                .all(|dict| matches!(dict.has_unsaved_changes(), Ok(false)))
+    }
+
     fn tick(&mut self) -> Result<(), String> {
         if self.pending {
             match self.completed.try_recv() {
@@ -133,6 +183,8 @@ unsafe extern "C" fn tgskk_runtime_saver_new(
                 }
             };
             Ok(Box::into_raw(Box::new(TgskkSaver {
+                #[cfg(any(windows, test))]
+                broker: BrokerSave::default(),
                 dictionaries,
                 commands,
                 completed,
@@ -149,14 +201,7 @@ unsafe extern "C" fn tgskk_saver_tick(saver: *mut TgskkSaver, error: *mut *mut c
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_saver_idle(saver: *const TgskkSaver) -> u8 {
-    unsafe { saver.as_ref() }.map_or(0, |s| {
-        u8::from(
-            !s.pending
-                && s.dictionaries
-                    .iter()
-                    .all(|dict| matches!(dict.has_unsaved_changes(), Ok(false))),
-        )
-    })
+    u8::from(unsafe { saver.as_ref() }.is_some_and(TgskkSaver::idle))
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_saver_free(saver: *mut TgskkSaver) {
@@ -165,12 +210,87 @@ unsafe extern "C" fn tgskk_saver_free(saver: *mut TgskkSaver) {
     }
 }
 
+#[cfg(windows)]
+#[repr(C)]
+struct BrokerSaveStatus {
+    status: u32,
+    error: *const c_char,
+}
+
+#[cfg(any(windows, test))]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_broker_save_tick(
+    saver: *mut TgskkSaver,
+    force: u8,
+    last_input: u64,
+    now: u64,
+) {
+    let Some(saver) = (unsafe { saver.as_mut() }) else {
+        return;
+    };
+    if !saver.broker.start(force != 0, last_input, now) {
+        return;
+    }
+    let result = catch_unwind(AssertUnwindSafe(|| saver.tick()))
+        .unwrap_or_else(|_| Err("Rust panic in tgskk".to_owned()));
+    let idle = result.is_ok() && saver.idle();
+    saver.broker.record(result, idle);
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_broker_save_status(saver: *const TgskkSaver) -> BrokerSaveStatus {
+    let Some(saver) = (unsafe { saver.as_ref() }) else {
+        return BrokerSaveStatus {
+            status: 3,
+            error: c"".as_ptr(),
+        };
+    };
+    BrokerSaveStatus {
+        status: saver.broker.status(|| saver.idle()),
+        error: saver.broker.error.as_ptr(),
+    }
+}
+
+#[cfg(windows)]
+#[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_broker_save_can_release(saver: *const TgskkSaver) -> u8 {
+    u8::from(
+        unsafe { saver.as_ref() }
+            .is_none_or(|saver| saver.broker.error.as_bytes().is_empty() && saver.idle()),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::*;
     use std::ffi::CString;
     use std::time::{Duration, Instant};
+    #[test]
+    fn broker_save_waits_for_both_quiet_periods_but_force_overrides_them() {
+        let mut state = BrokerSave::default();
+        assert!(!state.start(false, 100, 1_099));
+        assert!(state.start(false, 100, 1_100));
+        assert!(!state.start(false, 100, 2_099));
+        assert!(state.start(true, 2_098, 2_099));
+        assert!(!state.start(false, 100, 3_098));
+        assert!(state.start(false, 100, 3_099));
+    }
+
+    #[test]
+    fn broker_save_holds_failure_until_the_writer_is_idle() {
+        let mut state = BrokerSave::default();
+        assert_eq!(state.status(|| true), 2);
+        state.record(Err("write failed".into()), false);
+        assert_eq!(state.status(|| true), 3);
+        state.record(Ok(()), false);
+        assert_eq!(state.error.to_str().unwrap(), "write failed");
+        state.record(Ok(()), true);
+        assert_eq!(state.error.as_bytes(), []);
+        assert_eq!(state.status(|| false), 1);
+    }
+
     fn key(session: *mut TgskkSession, text: &str) {
         for c in text.chars() {
             let modifiers = u32::from(c.is_ascii_uppercase());
@@ -220,7 +340,10 @@ mod tests {
             tgskk_session_key(session, 0xff0d, 0, 0);
         }
         assert_eq!(unsafe { tgskk_saver_idle(saver) }, 0);
-        assert_eq!(unsafe { tgskk_saver_tick(saver, &raw mut error) }, 1);
+        unsafe { tgskk_broker_save_tick(saver, 0, 100, 1_099) };
+        assert!(!unsafe { &*saver }.pending);
+        unsafe { tgskk_broker_save_tick(saver, 0, 100, 1_100) };
+        assert!(unsafe { &*saver }.pending);
         // Learning after the submitted batch must survive its acknowledgement.
         key(session, "Kisha ");
         unsafe {
