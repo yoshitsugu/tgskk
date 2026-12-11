@@ -43,7 +43,11 @@ enum TgskkCandidateMoveKind {
   TGSKK_CANDIDATE_STAY = 0,
   TGSKK_CANDIDATE_CHOOSE = 1,
   TGSKK_CANDIDATE_REGISTER = 2,
-  TGSKK_CANDIDATE_RETURN_TO_READING = 3
+  TGSKK_CANDIDATE_RETURN_TO_READING = 3,
+  /* Only from tgskk_candidate_key: select index, or let the session handle the
+   * key. */
+  TGSKK_CANDIDATE_SELECT = 4,
+  TGSKK_CANDIDATE_SESSION = 5
 };
 
 typedef struct TgskkCandidateMove {
@@ -241,6 +245,17 @@ TgskkCandidateMove tgskk_candidate_page_move(size_t count, size_t selected,
                                              uint8_t register_at_end,
                                              size_t page_size);
 size_t tgskk_candidate_step(size_t count, size_t selected, uint8_t forward);
+/* What an unmodified key (keysym) does while the session is selecting and
+ * candidate `selected` of `count` is chosen, for hosts that show the first
+ * `inline_count` candidates inline and the rest in a list. Page Up/Down are
+ * always consumed and page like tgskk_candidate_page_move; Space (registering
+ * past the last page), x and the digits 1 to `page_size` (at most 9 is
+ * meaningful) act only on the visible list; Up and Down step. count=0 gives
+ * SESSION. STAY is a consumed key that changes nothing. SESSION's index
+ * carries no meaning. */
+TgskkCandidateMove tgskk_candidate_key(size_t count, size_t selected,
+                                       size_t inline_count, uint32_t symbol,
+                                       size_t page_size);
 
 /* Where the candidate list is shown. visible: the list replaces inline
  * candidates; offset: first candidate index in the list; cursor: selected

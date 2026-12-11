@@ -77,8 +77,8 @@ struct State {
   // Kept across sessions so a rebuilt session starts with what the host
   // reported, not with the AI-safe default.
   bool surroundingCapability = false;
-  // From the last render; the key and click handlers recompute the page start
-  // from the current view instead of using this.
+  // From the last render. Clicks check that the list is shown; keys and
+  // clicks decide the candidate from the current view.
   TgskkDisplayState display{};
   guint indicatorTimer = 0;
   ~State() {
@@ -199,24 +199,44 @@ static void context(IBusEngine *engine) {
   tgskk_session_set_permission(s.session, s.focused, s.sensitive, s.selection,
                                resources->config.ai);
 }
-static void page(IBusEngine *engine, bool forward, bool registration) {
+// Applies a candidate move or selection and renders the result. Stay changes
+// nothing and keeps the current rendering.
+static void apply(IBusEngine *engine, tgskk::CandidateMove move) {
+  auto &s = state(engine);
+  const TgskkView *v = nullptr;
+  switch (move.kind) {
+  case tgskk::CandidateMoveKind::Stay:
+  case tgskk::CandidateMoveKind::Session:
+    return;
+  case tgskk::CandidateMoveKind::Select:
+    v = tgskk_session_select(s.session, move.index);
+    break;
+  case tgskk::CandidateMoveKind::Choose:
+    v = tgskk_session_choose(s.session, move.index);
+    break;
+  case tgskk::CandidateMoveKind::Register:
+    v = tgskk_session_choose(s.session, move.index);
+    if (v)
+      v = tgskk_session_key(s.session, IBUS_KEY_space, 0, 0);
+    break;
+  case tgskk::CandidateMoveKind::ReturnToReading:
+    v = tgskk_session_choose(s.session, move.index);
+    if (v)
+      v = tgskk_session_key(s.session, IBUS_KEY_x, 0, 0);
+    break;
+  }
+  render(engine, v);
+}
+static void page(IBusEngine *engine, bool forward) {
   auto &s = state(engine);
   const auto *v = tgskk_session_view(s.session);
   if (!v || !v->selecting || !v->candidate_count) {
     return;
   }
-  const auto move = tgskk::candidatePageMove(
-      v->candidate_count, v->selected,
-      static_cast<size_t>(resources->config.inlineCandidates), forward,
-      registration);
-  if (move.kind == tgskk::CandidateMoveKind::Stay)
-    return;
-  v = tgskk_session_choose(s.session, move.index);
-  if (v && move.kind == tgskk::CandidateMoveKind::Register)
-    v = tgskk_session_key(s.session, IBUS_KEY_space, 0, 0);
-  else if (v && move.kind == tgskk::CandidateMoveKind::ReturnToReading)
-    v = tgskk_session_key(s.session, IBUS_KEY_x, 0, 0);
-  render(engine, v);
+  apply(engine,
+        tgskk::candidatePageMove(
+            v->candidate_count, v->selected,
+            static_cast<size_t>(resources->config.inlineCandidates), forward));
 }
 static bool initialize(State &s) {
   if (s.session) {
@@ -286,32 +306,10 @@ static gboolean key(IBusEngine *engine, guint symbol, guint, guint modifiers) {
                IBUS_MOD3_MASK | IBUS_MOD4_MASK | IBUS_SUPER_MASK |
                IBUS_META_MASK;
   if (v && v->selecting && !modifiers) {
-    if (symbol == IBUS_KEY_Page_Down || symbol == IBUS_KEY_Page_Up ||
-        (s.display.visible &&
-         (symbol == IBUS_KEY_space || symbol == IBUS_KEY_x))) {
-      if (s.display.visible || symbol == IBUS_KEY_Page_Down) {
-        page(engine, symbol == IBUS_KEY_space || symbol == IBUS_KEY_Page_Down,
-             symbol == IBUS_KEY_space);
-      }
-      return TRUE;
-    }
-    if (symbol == IBUS_KEY_Down || symbol == IBUS_KEY_Up) {
-      const auto target = tgskk::candidateStep(v->candidate_count, v->selected,
-                                               symbol == IBUS_KEY_Down);
-      render(engine, tgskk_session_choose(s.session, target));
-      return TRUE;
-    }
-    if (s.display.visible && symbol >= IBUS_KEY_1 &&
-        symbol < IBUS_KEY_1 + tgskk::candidatePageSize) {
-      const auto offset =
-          tgskk::displayState(
-              *v, static_cast<size_t>(resources->config.inlineCandidates))
-              .offset;
-      const auto index =
-          tgskk::candidatePageStart(v->selected, offset) + symbol - IBUS_KEY_1;
-      if (index < v->candidate_count) {
-        render(engine, tgskk_session_select(s.session, index));
-      }
+    const auto move = tgskk::candidateKey(
+        *v, static_cast<size_t>(resources->config.inlineCandidates), symbol);
+    if (move.kind != tgskk::CandidateMoveKind::Session) {
+      apply(engine, move);
       return TRUE;
     }
   }
@@ -400,13 +398,12 @@ static void clicked(IBusEngine *engine, guint index, guint button, guint) {
   if (!v || !v->selecting || index >= tgskk::candidatePageSize) {
     return;
   }
-  const auto offset =
-      tgskk::displayState(
-          *v, static_cast<size_t>(resources->config.inlineCandidates))
-          .offset;
-  const auto target = tgskk::candidatePageStart(v->selected, offset) + index;
-  if (target < v->candidate_count) {
-    render(engine, tgskk_session_select(s.session, target));
+  // A click on row n of the visible page selects like the number key n + 1.
+  const auto move = tgskk::candidateKey(
+      *v, static_cast<size_t>(resources->config.inlineCandidates),
+      IBUS_KEY_1 + index);
+  if (move.kind == tgskk::CandidateMoveKind::Select) {
+    apply(engine, move);
   }
 }
 static void destroy(IBusObject *object) {
@@ -446,8 +443,8 @@ static void tgskk_engine_class_init(TgskkEngineClass *klass) {
   engine->set_surrounding_text = surrounding;
   engine->set_content_type = content;
   engine->candidate_clicked = clicked;
-  engine->page_down = [](IBusEngine *e) { page(e, true, false); };
-  engine->page_up = [](IBusEngine *e) { page(e, false, false); };
+  engine->page_down = [](IBusEngine *e) { page(e, true); };
+  engine->page_up = [](IBusEngine *e) { page(e, false); };
   engine->cursor_down = [](IBusEngine *e) { key(e, IBUS_KEY_Down, 0, 0); };
   engine->cursor_up = [](IBusEngine *e) { key(e, IBUS_KEY_Up, 0, 0); };
   IBUS_OBJECT_CLASS(klass)->destroy = destroy;

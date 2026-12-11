@@ -7,8 +7,8 @@
 use std::ffi::c_char;
 
 use tgskk_frontend::{
-    CandidateMoveKind, ModeColors, candidate_page_move, candidate_page_start, candidate_step,
-    mode_colors,
+    CandidateKey, CandidateMove, CandidateMoveKind, ModeColors, candidate_key, candidate_page_move,
+    candidate_page_start, candidate_step, mode_colors,
 };
 
 #[repr(C)]
@@ -44,6 +44,20 @@ fn kind_code(kind: CandidateMoveKind) -> u8 {
     }
 }
 
+/// `TGSKK_CANDIDATE_SELECT` and `TGSKK_CANDIDATE_SESSION`, returned only by
+/// `tgskk_candidate_key`.
+const SELECT: u8 = 4;
+const SESSION: u8 = 5;
+
+impl From<CandidateMove> for TgskkCandidateMove {
+    fn from(result: CandidateMove) -> Self {
+        Self {
+            kind: kind_code(result.kind),
+            index: result.index,
+        }
+    }
+}
+
 impl From<ModeColors> for TgskkModeColors {
     fn from(colors: ModeColors) -> Self {
         Self {
@@ -72,17 +86,35 @@ extern "C" fn tgskk_candidate_page_move(
     register_at_end: u8,
     page_size: usize,
 ) -> TgskkCandidateMove {
-    let result = candidate_page_move(
+    candidate_page_move(
         count,
         selected,
         inline_count,
         forward != 0,
         register_at_end != 0,
         page_size,
-    );
-    TgskkCandidateMove {
-        kind: kind_code(result.kind),
-        index: result.index,
+    )
+    .into()
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tgskk_candidate_key(
+    count: usize,
+    selected: usize,
+    inline_count: usize,
+    symbol: u32,
+    page_size: usize,
+) -> TgskkCandidateMove {
+    match candidate_key(count, selected, inline_count, symbol, page_size) {
+        CandidateKey::Session => TgskkCandidateMove {
+            kind: SESSION,
+            index: selected,
+        },
+        CandidateKey::Move(result) => result.into(),
+        CandidateKey::Select(index) => TgskkCandidateMove {
+            kind: SELECT,
+            index,
+        },
     }
 }
 
@@ -152,6 +184,30 @@ mod tests {
         ] {
             assert_eq!(header_value(name), i64::from(kind_code(kind)), "{name}");
         }
+        assert_eq!(header_value("TGSKK_CANDIDATE_SELECT"), i64::from(SELECT));
+        assert_eq!(header_value("TGSKK_CANDIDATE_SESSION"), i64::from(SESSION));
+    }
+
+    #[test]
+    fn candidate_keys_cross_the_boundary() {
+        assert_eq!(
+            tgskk_candidate_key(14, 11, 4, 0x20, 7),
+            TgskkCandidateMove { kind: 2, index: 13 }
+        );
+        assert_eq!(
+            tgskk_candidate_key(14, 11, 4, 0x33, 7),
+            TgskkCandidateMove {
+                kind: SELECT,
+                index: 13
+            }
+        );
+        assert_eq!(
+            tgskk_candidate_key(14, 1, 4, 0x20, 7),
+            TgskkCandidateMove {
+                kind: SESSION,
+                index: 1
+            }
+        );
     }
 
     #[test]

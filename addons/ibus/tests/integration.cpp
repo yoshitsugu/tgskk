@@ -247,6 +247,15 @@ int main() {
   g_object_unref(table);
   klass->candidate_clicked(one, 1, 1, 0);
   g_assert_true(committed() == clicked);
+  // Space pages the list and opens registration past the last page.
+  // Learned words may reorder the candidates, so only the step count is fixed:
+  // one Space reaches the last page from the first list candidate.
+  sequence(one, "Ichiran     ");
+  key(one, IBUS_KEY_space);
+  key(one, IBUS_KEY_space);
+  g_assert_true(preedit().find("【") != std::string::npos);
+  klass->reset(one);
+  flush();
   sequence(one, "Kanji");
   klass->focus_out(one);
   klass->focus_in(two);

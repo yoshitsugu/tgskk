@@ -1180,6 +1180,16 @@ int run(int argc, char **argv) {
             "numeric selection chose wrong candidate");
     store->replace(L"");
     pump();
+    require(key('K', true) && key('O') && key('U') && key(VK_SPACE) &&
+                key(VK_NEXT) && key(VK_NEXT),
+            "candidate last page");
+    require(store->text == L"▼候補12", "last candidate page");
+    require(key(VK_SPACE), "last-page Space propagated");
+    require(store->text.find(L'【') != std::wstring::npos,
+            "Space past the last page did not register");
+    terminate(true);
+    store->replace(L"");
+    pump();
 
     store->denyLock = true;
     require(!key('K', true), "unavailable edit lock consumed key");
