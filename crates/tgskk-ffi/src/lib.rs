@@ -13,17 +13,17 @@ use tgskk_zenz::{Assistance, Status, Worker};
 
 use tgskk_core::input::{CskkDictionary, CskkKeyEvent, InputOutcome, InputSession, ModeChange};
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod broker_client;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod broker_core;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod broker_dictionaries;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod broker_protocol;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod broker_services;
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 mod broker_session;
 mod candidates;
 mod persistence;
@@ -81,7 +81,7 @@ struct TgskkView {
 
 struct TgskkSession {
     input: InputSession,
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     broker: tgskk_frontend::broker_session::BrokerSession,
     context: tgskk_frontend::Context,
     network_allowed: Rc<Cell<bool>>,
@@ -112,7 +112,7 @@ impl TgskkSession {
     fn new(input: InputSession) -> Result<Self, String> {
         let mut session = Self {
             input,
-            #[cfg(windows)]
+            #[cfg(any(windows, test))]
             broker: tgskk_frontend::broker_session::BrokerSession::default(),
             context: tgskk_frontend::Context::default(),
             network_allowed: Rc::new(Cell::new(false)),
@@ -615,13 +615,7 @@ const MODES: [tgskk_core::input::InputMode; 5] = {
 };
 
 /// The mode number for a view's mode label; unknown labels are hiragana.
-#[cfg_attr(
-    not(windows),
-    allow(
-        dead_code,
-        reason = "only the Windows broker uses it; kept here so its test runs everywhere"
-    )
-)]
+#[cfg(any(windows, test))]
 fn mode_number(label: &[u8]) -> u8 {
     MODES
         .iter()

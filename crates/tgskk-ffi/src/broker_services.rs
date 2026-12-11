@@ -52,7 +52,7 @@ impl Drop for TgskkBrokerServices {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_services_new(
+pub(super) unsafe extern "C" fn tgskk_broker_services_new(
     ai_enabled: u8,
     worker: *const c_char,
     model: *const c_char,
@@ -151,5 +151,41 @@ pub(super) unsafe extern "C" fn tgskk_broker_services_status(
     ServiceStatus {
         ai,
         diagnostic: services.diagnostic.as_ptr(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::CStr;
+
+    use super::*;
+
+    #[test]
+    fn unavailable_services_report_why() {
+        let status_for = |ai: bool, server_kind: u32| unsafe {
+            let services = tgskk_broker_services_new(u8::from(ai), ptr::null(), ptr::null());
+            assert!(!services.is_null());
+            let config = ServerConfig {
+                helper: ptr::null(),
+                host: ptr::null(),
+                encoding: ptr::null(),
+                server_kind,
+                port: 0,
+            };
+            assert_ne!(
+                tgskk_broker_services_open_server(services, &raw const config),
+                0
+            );
+            let status = tgskk_broker_services_status(services);
+            let diagnostic = CStr::from_ptr(status.diagnostic)
+                .to_string_lossy()
+                .into_owned();
+            tgskk_broker_services_free(services);
+            assert_eq!(status.ai, 3, "missing AI was reported as running");
+            diagnostic
+        };
+        assert_eq!(status_for(false, 0), "");
+        assert!(status_for(true, 0).contains("AI worker or model is unavailable"));
+        assert_eq!(status_for(true, 1), "Google SKK helper is unavailable");
     }
 }

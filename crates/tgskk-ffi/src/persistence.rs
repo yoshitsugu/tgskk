@@ -210,7 +210,7 @@ pub(super) unsafe extern "C" fn tgskk_saver_free(saver: *mut TgskkSaver) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[repr(C)]
 pub(super) struct BrokerSaveStatus {
     pub(super) status: u32,
@@ -237,7 +237,7 @@ pub(super) unsafe extern "C" fn tgskk_broker_save_tick(
     saver.broker.record(result, idle);
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn tgskk_broker_save_status(
     saver: *const TgskkSaver,
@@ -254,7 +254,7 @@ pub(super) unsafe extern "C" fn tgskk_broker_save_status(
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 #[unsafe(no_mangle)]
 pub(super) unsafe extern "C" fn tgskk_broker_save_can_release(saver: *const TgskkSaver) -> u8 {
     u8::from(

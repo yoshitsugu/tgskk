@@ -77,6 +77,23 @@ impl RequestView {
     }
 }
 
+impl From<&Request<'_>> for RequestView {
+    fn from(request: &Request<'_>) -> Self {
+        Self {
+            sequence: request.sequence,
+            deadline: request.deadline,
+            fingerprint: request.fingerprint,
+            generation: request.generation,
+            op: request.op as u32,
+            argument: request.argument,
+            modifiers: request.modifiers,
+            permissions: request.permissions,
+            context: request.context.into(),
+            right: request.right.into(),
+        }
+    }
+}
+
 #[repr(C)]
 struct CandidateView {
     text: Bytes,
@@ -170,20 +187,7 @@ unsafe extern "C" fn tgskk_broker_decode_request(frame: Bytes, out: *mut Request
     let Ok(Some(request)) = catch_unwind(|| Request::decode(unsafe { frame.slice() }?).ok()) else {
         return 0;
     };
-    unsafe {
-        out.write(RequestView {
-            sequence: request.sequence,
-            deadline: request.deadline,
-            fingerprint: request.fingerprint,
-            generation: request.generation,
-            op: request.op as u32,
-            argument: request.argument,
-            modifiers: request.modifiers,
-            permissions: request.permissions,
-            context: request.context.into(),
-            right: request.right.into(),
-        });
-    }
+    unsafe { out.write(RequestView::from(&request)) };
     1
 }
 
@@ -404,4 +408,15 @@ pub(super) fn input_snapshot(
         eligibility: [0; 32],
         candidates,
     })
+}
+
+#[cfg(test)]
+impl Frame {
+    /// Takes the encoded bytes back; a failed frame has none.
+    pub(super) fn into_bytes(self) -> Vec<u8> {
+        if self.data.is_null() {
+            return Vec::new();
+        }
+        unsafe { Vec::from_raw_parts(self.data.cast_mut(), self.size, self.capacity) }
+    }
 }
