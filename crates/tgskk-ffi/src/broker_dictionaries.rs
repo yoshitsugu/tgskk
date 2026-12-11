@@ -9,7 +9,7 @@ use super::{
     report, tgskk_runtime_free, tgskk_runtime_new, tgskk_runtime_prepend_readonly,
 };
 
-struct TgskkBrokerDictionaries {
+pub(super) struct TgskkBrokerDictionaries {
     runtime: *mut TgskkRuntime,
     saver: *mut TgskkSaver,
     diagnostic: CString,
@@ -101,21 +101,21 @@ unsafe extern "C" fn tgskk_broker_dictionaries_readonly(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_dictionaries_runtime(
+pub(super) unsafe extern "C" fn tgskk_broker_dictionaries_runtime(
     store: *const TgskkBrokerDictionaries,
 ) -> *mut TgskkRuntime {
     unsafe { store.as_ref() }.map_or(ptr::null_mut(), |store| store.runtime)
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_dictionaries_saver(
+pub(super) unsafe extern "C" fn tgskk_broker_dictionaries_saver(
     store: *const TgskkBrokerDictionaries,
 ) -> *mut TgskkSaver {
     unsafe { store.as_ref() }.map_or(ptr::null_mut(), |store| store.saver)
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_dictionaries_diagnostic(
+pub(super) unsafe extern "C" fn tgskk_broker_dictionaries_diagnostic(
     store: *const TgskkBrokerDictionaries,
 ) -> *const c_char {
     unsafe { store.as_ref() }.map_or(c"".as_ptr(), |store| store.diagnostic.as_ptr())

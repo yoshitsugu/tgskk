@@ -18,7 +18,7 @@ set_target_properties(tgskk-core PROPERTIES IMPORTED_LOCATION "${TGSKK_RUST_LIBR
 set(TGSKK_WINDOWS_LIBRARIES ws2_32 userenv bcrypt ntdll advapi32 user32 kernel32 synchronization powrprof crypt32)
 add_library(tgskk-broker-platform STATIC broker_platform.cpp)
 target_compile_definitions(tgskk-broker-platform PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX _WIN32_WINNT=0x0602)
-target_link_libraries(tgskk-broker-platform PUBLIC ole32 shell32 advapi32 bcrypt)
+target_link_libraries(tgskk-broker-platform PUBLIC ole32 shell32 advapi32 bcrypt PRIVATE tgskk-core ${TGSKK_WINDOWS_LIBRARIES})
 add_library(tgskk-broker-client STATIC broker_client.cpp)
 target_link_libraries(tgskk-broker-client PUBLIC tgskk-broker-platform tgskk-core ${TGSKK_WINDOWS_LIBRARIES})
 add_executable(tgskk-broker broker.cpp)

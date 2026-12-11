@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
 #include "broker_codec.h"
+#include "tgskk-broker-core.h"
 #include <atomic>
 #include <condition_variable>
 #include <deque>
@@ -34,12 +35,10 @@ struct Queue {
   uint64_t epoch = randomId();
   bool reloading = false;
   void defer(const Job &job) {
-    Snapshot reply;
-    reply.sequence = job.request.sequence;
-    reply.epoch = epoch;
-    reply.failed = true;
-    reply.flags = reloadDeferred;
-    auto bytes = encodeBrokerSnapshot(reply);
+    const BrokerFrame reply(
+        tgskk_broker_core_deferred(epoch, job.request.sequence));
+    const auto body = reply.bytes();
+    std::vector<uint8_t> bytes(body.begin(), body.end());
     std::lock_guard lock(job.client->mutex);
     job.client->reply = std::move(bytes);
     job.client->ready = true;

@@ -8,6 +8,7 @@
 pub mod broker_inputs;
 pub mod broker_protocol;
 pub mod broker_session;
+pub mod broker_settings;
 pub mod candidates;
 pub mod display;
 pub mod mode_colors;

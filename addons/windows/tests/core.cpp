@@ -1,6 +1,6 @@
 #include "../broker_codec.h"
 #include "tgskk-broker-dictionaries.h"
-#include "tgskk-broker-inputs.h"
+#include "tgskk-broker-core.h"
 #include "tgskk-broker-services.h"
 #include "tgskk.h"
 #include <memory>
@@ -14,41 +14,108 @@ static void require(bool value, const char *message) {
     std::exit(1);
   }
 }
-static tgskk::windows::Snapshot brokerSnapshot(TgskkSession *session,
-                                               tgskk::windows::Op operation) {
-  TgskkBrokerSnapshot view{};
-  std::array<TgskkBrokerCandidate, tgskk::candidatePageSize> slots{};
-  const auto *error = tgskk_broker_snapshot_view(
-      session, 9, 1, static_cast<uint32_t>(operation), 4, &view, slots.data(),
-      slots.size());
-  require(!error, error);
-  return tgskk::windows::copyBrokerSnapshot(view);
-}
-static void verifyBrokerInputs(TgskkRuntime *runtime) {
-  const std::unique_ptr<TgskkBrokerInputs, decltype(&tgskk_broker_inputs_free)>
-      inputs(tgskk_broker_inputs_new(), tgskk_broker_inputs_free);
-  std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)> session(
-      tgskk_session_new(runtime, nullptr), tgskk_session_free);
-  require(session && tgskk_broker_inputs_adopt(inputs.get(), 1, session.get()),
-          "could not adopt broker input");
-  (void)session.release();
-  std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)> duplicate(
-      tgskk_session_new(runtime, nullptr), tgskk_session_free);
-  require(duplicate &&
-              !tgskk_broker_inputs_adopt(inputs.get(), 1, duplicate.get()) &&
-              tgskk_session_view(duplicate.get()),
-          "rejected adoption took ownership of the duplicate input");
-  auto *input = tgskk_broker_inputs_key(inputs.get(), 1);
-  require(input != nullptr, "key did not activate the registered broker input");
-  tgskk_session_key(input, 'K', TGSKK_MOD_SHIFT, 0);
-  require(tgskk_broker_inputs_processed_keys(inputs.get()) == 1,
-          "key did not update broker input counter");
-  require(tgskk_broker_inputs_composing(inputs.get()),
-          "broker reload gate did not see the active composition");
-  tgskk_broker_inputs_remove(inputs.get(), 1);
-  require(!tgskk_broker_inputs_composing(inputs.get()) &&
-              !tgskk_broker_inputs_get(inputs.get(), 1),
-          "removed broker input was retained");
+static void verifyBrokerCore(const char *path) {
+  using namespace tgskk::windows;
+  const std::unique_ptr<TgskkBrokerCore, decltype(&tgskk_broker_core_free)>
+      core(tgskk_broker_core_new(91), tgskk_broker_core_free);
+  const auto openStore = [&] {
+    auto *store =
+        tgskk_broker_dictionaries_new(path, "utf-8", nullptr, nullptr);
+    require(store != nullptr, "could not open broker base dictionary");
+    return tgskk_broker_core_add_store(core.get(), store);
+  };
+  const auto publish = [&](const auto *store, uint64_t fingerprint,
+                           TgskkBrokerServices *services) {
+    auto *settings = tgskk_broker_core_prepare_engine(
+        core.get(), fingerprint, 4, store, nullptr, "utf-8", nullptr);
+    require(settings &&
+                tgskk_broker_core_publish(core.get(), settings,
+                                          brokerBytes("disabled"), services),
+            "could not publish broker settings");
+  };
+  const auto *first = openStore();
+  auto *services = tgskk_broker_services_new(0, nullptr, nullptr);
+  require(services != nullptr, "could not open disabled broker services");
+  publish(first, 11, services);
+
+  Request request{};
+  request.fingerprint = 11;
+  const auto hello = brokerRequestView(request);
+  require(tgskk_broker_core_validate_hello(core.get(), 1, &hello) &&
+              tgskk_broker_core_connect(core.get(), 1, 11, nullptr) &&
+              !tgskk_broker_core_validate_hello(core.get(), 1, &hello),
+          "broker rejected valid Hello or accepted a duplicate");
+
+  const auto exchange = [&](Op op, uint32_t argument = 0,
+                            uint64_t generation = 0) {
+    request.op = op;
+    request.argument = argument;
+    request.generation = generation;
+    const auto view = brokerRequestView(request);
+    TgskkBrokerKeyResult key{};
+    if (op == Op::Key) {
+      const auto *error =
+          tgskk_broker_core_begin_key(core.get(), 1, &view, 100);
+      require(!error, error);
+      key = tgskk_broker_core_key(core.get(), 1, &view, 101);
+    }
+    const BrokerFrame frame(
+        tgskk_broker_core_reply(core.get(), 1, &view, key, 102));
+    ++request.sequence;
+    return decodeBrokerSnapshot(frame.bytes());
+  };
+  const auto ready = exchange(Op::Hello);
+  require(!ready.failed && ready.sequence == 1 && ready.epoch == 91 &&
+              ready.persistence == 3,
+          "broker Hello lost framing or read-only status");
+  for (const unsigned char key : std::string("Kanji"))
+    require(!exchange(Op::Key, key).failed, "broker did not process kana");
+  require(tgskk_broker_core_check_reload(core.get(), 12, 12, 1) ==
+              TGSKK_BROKER_RELOAD_WAITING,
+          "broker allowed a dictionary reload during composition");
+
+  const auto selecting = exchange(Op::Key, ' ');
+  const auto passive = exchange(Op::Status);
+  require(!passive.failed && (passive.flags & 4) &&
+              passive.processedKeys == 6 && passive.committed.empty() &&
+              !passive.candidates.empty() &&
+              passive.candidates.front().text == "漢字",
+          "passive broker snapshot lost the current page or key count");
+  const auto stale = exchange(Op::Select, 0, selecting.generation - 1);
+  require(stale.failed && stale.error == "Stale candidate selection",
+          "broker accepted a stale selection");
+  const auto committed = exchange(Op::Select, 0, selecting.generation);
+  require(!committed.failed && (committed.flags & 1) &&
+              committed.committed == "漢字",
+          "broker lost the selected candidate or its consumed flag");
+  for (const auto op : {Op::Status, Op::Flush}) {
+    const auto afterCommit = exchange(op);
+    require(!afterCommit.failed && afterCommit.committed.empty() &&
+                !(afterCommit.flags & 3),
+            "passive broker reply replayed a prior action");
+  }
+
+  require(tgskk_broker_core_check_reload(core.get(), 12, 13, 1) ==
+                  TGSKK_BROKER_RELOAD_MISMATCH &&
+              tgskk_broker_core_check_reload(core.get(), 12, 12, 1) ==
+                  TGSKK_BROKER_RELOAD_PAUSE,
+          "broker lost the fingerprint or reload pause policy");
+  const auto *second = openStore();
+  require(tgskk_broker_core_has_services(core.get(), brokerBytes("disabled")),
+          "broker forgot the reusable services");
+  publish(second, 12, nullptr);
+  tgskk_broker_core_tick(core.get(), 1'000);
+  require(tgskk_broker_core_has_store(core.get(), first) &&
+              tgskk_broker_core_has_engine(core.get(), 11) &&
+              !exchange(Op::Status).failed,
+          "broker dropped resources still in use by an old session");
+  tgskk_broker_core_remove(core.get(), 1);
+  tgskk_broker_core_tick(core.get(), 1'001);
+  require(!tgskk_broker_core_has_store(core.get(), first) &&
+              !tgskk_broker_core_has_engine(core.get(), 11) &&
+              tgskk_broker_core_has_store(core.get(), second) &&
+              exchange(Op::Status).failed,
+          "broker retained a disconnected session or lost the warm engine");
 }
 
 static void verifyBrokerDictionaries(const char *path) {
@@ -103,13 +170,13 @@ int main(int argc, char **argv) {
   require(argc == 2, "Usage: core-test dictionary");
   verifyUnavailableServices();
   verifyBrokerDictionaries(argv[1]);
+  verifyBrokerCore(argv[1]);
   char *error = nullptr;
   auto *runtime = tgskk_runtime_new(argv[1], "utf-8", nullptr, &error);
   if (!runtime) {
     std::fprintf(stderr, "%s\n", error ? error : "runtime failed");
     return 1;
   }
-  verifyBrokerInputs(runtime);
   auto *session = tgskk_session_new(runtime, &error);
   require(session != nullptr, "session failed");
   for (const unsigned char key : std::string("Kanji")) {
@@ -123,22 +190,8 @@ int main(int argc, char **argv) {
   require(view && view->candidate_count > 0, "no conversion candidates");
   require(std::string(tgskk_candidate_text(session, 0)) == "漢字",
           "wrong first candidate");
-  const auto selecting = brokerSnapshot(session, tgskk::windows::Op::Status);
-  require(selecting.sequence == 9 && selecting.epoch == 1 &&
-              (selecting.flags & 4) && !selecting.candidates.empty() &&
-              selecting.candidates.front().text == "漢字",
-          "passive broker snapshot lost the current candidate page");
   view = tgskk_session_key(session, 0xff0d, 0, 0);
   require(view && std::string(view->committed) == "漢字", "wrong commit");
-  const auto active = brokerSnapshot(session, tgskk::windows::Op::Key);
-  require(active.committed == "漢字" && (active.flags & 1),
-          "broker snapshot lost the current action");
-  for (auto operation :
-       {tgskk::windows::Op::Status, tgskk::windows::Op::Flush}) {
-    const auto passive = brokerSnapshot(session, operation);
-    require(passive.committed.empty() && !(passive.flags & 3),
-            "passive broker snapshot replayed a prior action");
-  }
   view = tgskk_session_reset(session);
   require(view && std::string(view->preedit).empty(),
           "reset retained composition");

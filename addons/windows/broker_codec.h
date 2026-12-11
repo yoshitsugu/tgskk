@@ -33,17 +33,21 @@ inline std::string brokerText(TgskkBrokerBytes text) {
   return std::string(reinterpret_cast<const char *>(text.data), text.size);
 }
 
+inline TgskkBrokerRequest brokerRequestView(const Request &request) {
+  return {request.sequence,
+          request.deadline,
+          request.fingerprint,
+          request.generation,
+          static_cast<uint32_t>(request.op),
+          request.argument,
+          request.modifiers,
+          request.permissions,
+          brokerBytes(request.context),
+          brokerBytes(request.right)};
+}
+
 inline BrokerFrame encodeBrokerRequest(const Request &request) {
-  const TgskkBrokerRequest view{request.sequence,
-                                request.deadline,
-                                request.fingerprint,
-                                request.generation,
-                                static_cast<uint32_t>(request.op),
-                                request.argument,
-                                request.modifiers,
-                                request.permissions,
-                                brokerBytes(request.context),
-                                brokerBytes(request.right)};
+  const auto view = brokerRequestView(request);
   TgskkBrokerFrame frame{};
   if (const char *error = tgskk_broker_encode_request(&view, &frame))
     throw std::runtime_error(error);

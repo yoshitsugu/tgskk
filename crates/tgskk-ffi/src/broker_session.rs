@@ -1,5 +1,4 @@
 use std::{
-    ffi::c_char,
     panic::{AssertUnwindSafe, catch_unwind},
     ptr,
 };
@@ -9,68 +8,11 @@ use tgskk_frontend::broker_protocol::{fill_eligibility, is_ascii_passthrough, is
 
 use super::{
     PANIC_DIAGNOSTIC, TgskkSession, TgskkView, diagnostic, skkserv::tgskk_session_network_allowed,
-    string_arg, tgskk_session_choose, tgskk_session_context, tgskk_session_reset,
-    tgskk_session_select, tgskk_session_set_mode, tgskk_session_view,
+    tgskk_session_choose, tgskk_session_context, tgskk_session_reset, tgskk_session_select,
+    tgskk_session_set_mode, tgskk_session_view,
 };
 
-#[repr(C)]
-struct KeyPolicy {
-    modifiers: u32,
-    network: u8,
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_key_policy(
-    session: *const TgskkSession,
-    permissions: u32,
-    key: u32,
-    modifiers: u32,
-    now: u64,
-) -> KeyPolicy {
-    let Some(session) = (unsafe { session.as_ref() }) else {
-        return KeyPolicy {
-            modifiers,
-            network: 0,
-        };
-    };
-    let policy = session.broker.key_policy(permissions, key, modifiers, now);
-    KeyPolicy {
-        modifiers: policy.modifiers,
-        network: u8::from(policy.network),
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_finish_key(
-    session: *mut TgskkSession,
-    previous_reading: *const c_char,
-    key_succeeded: u8,
-    network: u8,
-    now: u64,
-) -> *const TgskkView {
-    let Some(session) = (unsafe { session.as_mut() }) else {
-        return ptr::null();
-    };
-    let previous = unsafe { string_arg(previous_reading) }.unwrap_or_default();
-    let current = if key_succeeded != 0
-        && network != 0
-        && !session.poisoned
-        && session.lookup_pending.get()
-    {
-        session.preedit.to_str().ok()
-    } else {
-        None
-    };
-    session.broker.finish_key(previous, current, now);
-    if key_succeeded == 0 {
-        ptr::null()
-    } else {
-        &raw const session.view
-    }
-}
-
-#[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_select(
+pub(super) unsafe fn select(
     session: *mut TgskkSession,
     generation: u64,
     index: usize,
@@ -106,8 +48,7 @@ unsafe extern "C" fn tgskk_broker_select(
     1
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_reset_or_set_mode(
+pub(super) unsafe fn reset_or_set_mode(
     session: *mut TgskkSession,
     set_mode: u8,
     mode: u8,
@@ -132,8 +73,7 @@ unsafe extern "C" fn tgskk_broker_reset_or_set_mode(
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_fill_eligibility(
+pub(super) unsafe fn fill_session_eligibility(
     session: *mut TgskkSession,
     bits: *mut [u8; 32],
 ) -> u8 {

@@ -33,6 +33,11 @@ impl<T> BrokerInputs<T> {
         }
     }
 
+    #[must_use]
+    pub fn get(&self, id: u64) -> Option<&T> {
+        self.sessions.get(&id)
+    }
+
     pub fn get_mut(&mut self, id: u64) -> Option<&mut T> {
         self.sessions.get_mut(&id)
     }

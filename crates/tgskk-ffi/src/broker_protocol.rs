@@ -10,13 +10,13 @@ use tgskk_frontend::{
 use super::TgskkSession;
 
 #[repr(C)]
-struct Bytes {
+pub(super) struct Bytes {
     data: *const u8,
     size: usize,
 }
 
 impl Bytes {
-    unsafe fn slice(&self) -> Option<&[u8]> {
+    pub(super) unsafe fn slice(&self) -> Option<&[u8]> {
         if self.size == 0 {
             return Some(&[]);
         }
@@ -47,7 +47,7 @@ impl From<&str> for Bytes {
 }
 
 #[repr(C)]
-struct RequestView {
+pub(super) struct RequestView {
     sequence: u64,
     deadline: u64,
     fingerprint: u64,
@@ -61,7 +61,7 @@ struct RequestView {
 }
 
 impl RequestView {
-    unsafe fn request(&self) -> Result<Request<'_>, Error> {
+    pub(super) unsafe fn request(&self) -> Result<Request<'_>, Error> {
         Ok(Request {
             op: self.op.try_into()?,
             sequence: self.sequence,
@@ -150,13 +150,13 @@ impl SnapshotView {
 }
 
 #[repr(C)]
-struct Frame {
+pub(super) struct Frame {
     data: *const u8,
     size: usize,
     capacity: usize,
 }
 
-const FAILED_FRAME: Frame = Frame {
+pub(super) const FAILED_FRAME: Frame = Frame {
     data: ptr::null(),
     size: 0,
     capacity: 0,
@@ -196,7 +196,7 @@ unsafe extern "C" fn tgskk_broker_encode_snapshot(view: *const SnapshotView) -> 
     own_frame(bytes)
 }
 
-fn own_frame(bytes: Vec<u8>) -> Frame {
+pub(super) fn own_frame(bytes: Vec<u8>) -> Frame {
     let mut bytes = ManuallyDrop::new(bytes);
     Frame {
         data: bytes.as_mut_ptr(),
@@ -312,57 +312,61 @@ unsafe extern "C" fn tgskk_broker_free_frame(frame: Frame) {
     }
 }
 
-#[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_snapshot_view(
-    session: *const TgskkSession,
-    sequence: u64,
-    epoch: u64,
-    op: u32,
+#[derive(Clone, Copy)]
+pub(super) struct CandidatePage {
+    selected: u32,
+    count: u32,
+    start: u32,
+}
+
+pub(super) fn candidate_page(
+    session: &TgskkSession,
     inline_candidates: u32,
-    out: *mut SnapshotView,
-    slots: *mut CandidateView,
-    capacity: usize,
-) -> *const c_char {
-    let (Some(session), Ok(op)) = (
-        unsafe { session.as_ref() }.filter(|session| !session.poisoned),
-        Op::try_from(op),
-    ) else {
-        return c"Invalid broker input session or operation".as_ptr();
-    };
+) -> Result<CandidatePage, &'static std::ffi::CStr> {
+    if session.poisoned {
+        return Err(c"Invalid broker input session or operation");
+    }
     let view = &session.view;
     if view.candidate_count > 1_000_000 {
-        return c"Candidate count limit".as_ptr();
+        return Err(c"Candidate count limit");
     }
     let start = candidate_page_start(
         view.selected,
         inline_candidates as usize,
         CANDIDATE_PAGE_SIZE,
     );
-    let (Ok(selected), Ok(total), Ok(page_start)) = (
-        u32::try_from(view.selected),
-        u32::try_from(view.candidate_count),
-        u32::try_from(start),
-    ) else {
-        return c"Invalid broker candidate page".as_ptr();
-    };
-    let Some(remainder) = session.candidates.get(start..) else {
-        return c"Invalid broker candidate page".as_ptr();
-    };
-    let count = remainder.len().min(CANDIDATE_PAGE_SIZE);
-    if out.is_null() || count > capacity || (count != 0 && slots.is_null()) {
-        return c"Insufficient broker view output".as_ptr();
+    let invalid = c"Invalid broker candidate page";
+    if start > session.candidates.len() {
+        return Err(invalid);
     }
-    for (index, (text, annotation)) in remainder[..count].iter().enumerate() {
-        unsafe {
-            slots.add(index).write(CandidateView {
-                text: text.as_bytes().into(),
+    Ok(CandidatePage {
+        selected: u32::try_from(view.selected).map_err(|_| invalid)?,
+        count: u32::try_from(view.candidate_count).map_err(|_| invalid)?,
+        start: u32::try_from(start).map_err(|_| invalid)?,
+    })
+}
+
+pub(super) fn input_snapshot(
+    session: &TgskkSession,
+    sequence: u64,
+    epoch: u64,
+    op: Op,
+    page: CandidatePage,
+) -> Option<Snapshot<'_>> {
+    let view = &session.view;
+    let candidates = session.candidates[page.start as usize..]
+        .iter()
+        .take(CANDIDATE_PAGE_SIZE)
+        .map(|(text, annotation)| {
+            Some(Candidate {
+                text: text.to_str().ok()?,
                 annotation: annotation
-                    .as_ref()
-                    .map_or(&[][..], |value| value.as_bytes())
-                    .into(),
-            });
-        }
-    }
+                    .as_deref()
+                    .map_or(Ok(""), std::ffi::CStr::to_str)
+                    .ok()?,
+            })
+        })
+        .collect::<Option<_>>()?;
     let action = op.is_action();
     let flags = u32::from(action && view.consumed != 0)
         | (u32::from(action && view.mode_changed != 0) << 1)
@@ -376,32 +380,28 @@ unsafe extern "C" fn tgskk_broker_snapshot_view(
         InputMode::Zenkaku => 3,
         InputMode::Ascii => 4,
     };
-    unsafe {
-        out.write(SnapshotView {
-            sequence,
-            epoch,
-            generation: session.broker.generation(),
-            processed_keys: 0,
-            failed: 0,
-            flags,
-            selected,
-            count: total,
-            start: page_start,
-            mode,
-            ai: 3,
-            persistence: 0,
-            committed: if action {
-                session.committed.as_bytes().into()
-            } else {
-                "".into()
-            },
-            preedit: session.preedit.as_bytes().into(),
-            label: session.label.as_bytes().into(),
-            error: "".into(),
-            eligibility: [0; 32],
-            candidates: slots,
-            candidate_count: count,
-        });
-    }
-    ptr::null()
+    Some(Snapshot {
+        sequence,
+        epoch,
+        generation: session.broker.generation(),
+        processed_keys: 0,
+        failed: false,
+        flags,
+        selected: page.selected,
+        count: page.count,
+        start: page.start,
+        mode,
+        ai: 3,
+        persistence: 0,
+        committed: if action {
+            session.committed.to_str().ok()?
+        } else {
+            ""
+        },
+        preedit: session.preedit.to_str().ok()?,
+        label: session.label.to_str().ok()?,
+        error: "",
+        eligibility: [0; 32],
+        candidates,
+    })
 }
