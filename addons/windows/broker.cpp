@@ -4,6 +4,7 @@
 #include "tgskk-broker-dictionaries.h"
 #include "tgskk-broker-inputs.h"
 #include "tgskk-broker-save.h"
+#include "tgskk-broker-services.h"
 #include "../common/candidates.h"
 #include <atomic>
 #include <chrono>
@@ -193,55 +194,41 @@ struct Dictionaries {
 };
 struct Services {
   Config config;
-  TgskkZenz *ai = nullptr;
-  TgskkSkkserv *server = nullptr;
-  std::string diagnostic;
-  void takeError(char *error) {
-    if (error) {
-      diagnostic = error;
-      tgskk_string_free(error);
-    }
-  }
+  std::unique_ptr<TgskkBrokerServices, decltype(&tgskk_broker_services_free)>
+      resources{nullptr, tgskk_broker_services_free};
   explicit Services(Config settings) : config(std::move(settings)) {
-    char *error = nullptr;
-    try {
-      if (config.ai) {
-        if (std::filesystem::exists(config.worker) &&
-            std::filesystem::exists(config.model)) {
-          ai = tgskk_zenz_new(utf8(config.worker).c_str(),
-                              utf8(config.model).c_str(), &error);
-          takeError(std::exchange(error, nullptr));
-        } else
-          diagnostic = "AI worker or model is unavailable; dictionary order "
-                       "remains active";
-      }
-      if (config.server == "Google" && std::filesystem::exists(config.helper))
-        server =
-            tgskk_skkserv_google_new(utf8(config.helper).c_str(), 0, &error);
-      else if (config.server == "Custom")
-        server =
-            tgskk_skkserv_custom_new(config.host.c_str(), config.port,
-                                     config.serverEncoding.c_str(), 0, &error);
-      else if (config.server == "Google")
-        diagnostic = "Google SKK helper is unavailable";
-      takeError(std::exchange(error, nullptr));
-
-    } catch (...) {
-      tgskk_zenz_free(ai);
-      tgskk_skkserv_free(server);
-      throw;
-    }
+    const bool aiAvailable = config.ai &&
+                             std::filesystem::exists(config.worker) &&
+                             std::filesystem::exists(config.model);
+    const auto worker = aiAvailable ? utf8(config.worker) : std::string{};
+    const auto model = aiAvailable ? utf8(config.model) : std::string{};
+    resources.reset(tgskk_broker_services_new(
+        config.ai, aiAvailable ? worker.c_str() : nullptr,
+        aiAvailable ? model.c_str() : nullptr));
+    if (!resources)
+      throw std::runtime_error("Cannot initialize broker services");
+    const bool google = config.server == "Google";
+    const bool helperAvailable =
+        google && std::filesystem::exists(config.helper);
+    const auto helper = helperAvailable ? utf8(config.helper) : std::string{};
+    const auto server = google ? TGSKK_BROKER_SERVER_GOOGLE
+                        : config.server == "Custom"
+                            ? TGSKK_BROKER_SERVER_CUSTOM
+                            : TGSKK_BROKER_SERVER_DISABLED;
+    const TgskkBrokerServerConfig options{
+        helperAvailable ? helper.c_str() : nullptr, config.host.c_str(),
+        config.serverEncoding.c_str(), static_cast<uint32_t>(server),
+        config.port};
+    if (!tgskk_broker_services_open_server(resources.get(), &options))
+      throw std::runtime_error("Invalid broker SKK server configuration");
   }
+
   bool matches(const Config &other) const {
     return std::tie(config.ai, config.worker, config.model, config.server,
                     config.helper, config.host, config.port,
                     config.serverEncoding) ==
            std::tie(other.ai, other.worker, other.model, other.server,
                     other.helper, other.host, other.port, other.serverEncoding);
-  }
-  ~Services() {
-    tgskk_zenz_free(ai);
-    tgskk_skkserv_free(server);
   }
 };
 struct Engine {
@@ -397,8 +384,8 @@ public:
           tgskk_string_free(error);
           throw std::runtime_error(message);
         }
-        tgskk_session_set_zenz(input.get(), engine->services->ai);
-        tgskk_session_set_skkserv(input.get(), engine->services->server);
+        tgskk_broker_services_attach(engine->services->resources.get(),
+                                     input.get());
         tgskk_session_defer_missing(input.get(), 1);
         const auto entry =
             sessions.emplace(id, SessionResources{engine, job.client}).first;
@@ -465,17 +452,15 @@ public:
       if (!tgskk_broker_fill_eligibility(input, reply.eligibility.data()))
         throw std::runtime_error(tgskk_session_error(input));
       reply.processedKeys = tgskk_broker_inputs_processed_keys(inputs.get());
-      reply.ai =
-          engine.services->ai ? tgskk_zenz_status(engine.services->ai) : 3;
+      const auto services =
+          tgskk_broker_services_status(engine.services->resources.get());
       const auto save = tgskk_broker_save_status(dictionary.saver());
+      reply.ai = services.ai;
       reply.persistence = save.status;
-      engine.services->takeError(tgskk_zenz_take_error(engine.services->ai));
-      engine.services->takeError(
-          tgskk_skkserv_take_error(engine.services->server));
-      reply.error = *save.error ? save.error
-                    : !engine.services->diagnostic.empty()
-                        ? engine.services->diagnostic
-                        : dictionary.diagnostic();
+      reply.error = *save.error            ? save.error
+                    : *services.diagnostic ? services.diagnostic
+                                           : dictionary.diagnostic();
+
     } catch (const std::exception &error) {
       reply.failed = true;
       reply.error = error.what();
