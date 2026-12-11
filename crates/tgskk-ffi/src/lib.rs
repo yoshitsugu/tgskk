@@ -14,6 +14,8 @@ use tgskk_zenz::{Assistance, Status, Worker};
 use tgskk_core::input::{CskkDictionary, CskkKeyEvent, InputOutcome, InputSession, ModeChange};
 
 #[cfg(windows)]
+mod broker_client;
+#[cfg(windows)]
 mod broker_core;
 #[cfg(windows)]
 mod broker_dictionaries;

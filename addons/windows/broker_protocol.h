@@ -2,6 +2,7 @@
 #pragma once
 #include "../common/candidates.h"
 #include "broker_platform.h"
+#include "tgskk-broker-client.h"
 #include "tgskk-broker-session.h"
 #include "tgskk.h"
 #include <array>
@@ -22,12 +23,7 @@ enum class Op : uint32_t {
   Status
 };
 inline uint8_t modeFromLabel(const char *label) {
-  const std::string value = label ? label : "";
-  return value == "ア"   ? 1
-         : value == "ｱ"  ? 2
-         : value == "Ａ" ? 3
-         : value == "A"  ? asciiMode
-                         : 0;
+  return tgskk_broker_mode_from_label(label);
 }
 struct Request {
   Op op = Op::Hello;
