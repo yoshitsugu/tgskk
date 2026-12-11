@@ -85,11 +85,15 @@ static void verifyBrokerCore(const char *path) {
   require(stale.failed && stale.error == "Stale candidate selection",
           "broker accepted a stale selection");
   const auto committed = exchange(Op::Select, 0, selecting.generation);
-  require(!committed.failed && committed.committed == "漢字",
-          "broker lost the selected candidate");
-  const auto flushed = exchange(Op::Flush);
-  require(!flushed.failed && flushed.committed.empty() && !(flushed.flags & 3),
-          "broker flush replayed a prior action");
+  require(!committed.failed && (committed.flags & 1) &&
+              committed.committed == "漢字",
+          "broker lost the selected candidate or its consumed flag");
+  for (const auto op : {Op::Status, Op::Flush}) {
+    const auto afterCommit = exchange(op);
+    require(!afterCommit.failed && afterCommit.committed.empty() &&
+                !(afterCommit.flags & 3),
+            "passive broker reply replayed a prior action");
+  }
 
   require(tgskk_broker_core_check_reload(core.get(), 12, 13, 1) ==
                   TGSKK_BROKER_RELOAD_MISMATCH &&
