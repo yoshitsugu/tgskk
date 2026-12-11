@@ -2,6 +2,7 @@
 #include "broker_queue.h"
 #include "broker_rendezvous.h"
 #include "tgskk-broker-inputs.h"
+#include "tgskk-broker-save.h"
 #include "../common/candidates.h"
 #include <atomic>
 #include <chrono>
@@ -130,8 +131,7 @@ struct Dictionaries {
   Handle lock;
   TgskkRuntime *runtime = nullptr;
   TgskkSaver *saver = nullptr;
-  uint64_t lastSave = 0;
-  std::string diagnostic, saveError;
+  std::string diagnostic;
   void takeError(char *error) {
     if (error) {
       diagnostic = error;
@@ -205,19 +205,6 @@ struct Dictionaries {
   ~Dictionaries() {
     tgskk_saver_free(saver);
     tgskk_runtime_free(runtime);
-  }
-  void save(bool force, uint64_t lastInput) {
-    const auto now = monotonicMillis();
-    if (saver &&
-        (force || (now - lastInput >= 1000 && now - lastSave >= 1000))) {
-      lastSave = now;
-      char *error = nullptr;
-      if (!tgskk_saver_tick(saver, &error)) {
-        saveError = error ? error : "Dictionary save failed";
-        tgskk_string_free(error);
-      } else if (tgskk_saver_idle(saver))
-        saveError.clear();
-    }
   }
 };
 struct Services {
@@ -397,13 +384,13 @@ public:
     scheduleSave(false);
     std::erase_if(engines, [](const auto &weak) { return weak.expired(); });
     std::erase_if(stores, [](const auto &store) {
-      return store.use_count() == 1 && store->saveError.empty() &&
-             (!store->saver || tgskk_saver_idle(store->saver));
+      return store.use_count() == 1 &&
+             tgskk_broker_save_can_release(store->saver);
     });
   }
   void scheduleSave(bool force) {
     for (const auto &store : stores)
-      store->save(force, lastKey);
+      tgskk_broker_save_tick(store->saver, force, lastKey, monotonicMillis());
   }
   Snapshot process(const Job &job) {
     const auto &q = job.request;
@@ -496,13 +483,12 @@ public:
       reply.processedKeys = tgskk_broker_inputs_processed_keys(inputs.get());
       reply.ai =
           engine.services->ai ? tgskk_zenz_status(engine.services->ai) : 3;
-      reply.persistence = !dictionary.saver || !dictionary.saveError.empty() ? 3
-                          : tgskk_saver_idle(dictionary.saver) ? 2
-                                                               : 1;
+      const auto save = tgskk_broker_save_status(dictionary.saver);
+      reply.persistence = save.status;
       engine.services->takeError(tgskk_zenz_take_error(engine.services->ai));
       engine.services->takeError(
           tgskk_skkserv_take_error(engine.services->server));
-      reply.error = !dictionary.saveError.empty() ? dictionary.saveError
+      reply.error = *save.error ? save.error
                     : !engine.services->diagnostic.empty()
                         ? engine.services->diagnostic
                         : dictionary.diagnostic;
