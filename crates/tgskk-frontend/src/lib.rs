@@ -16,8 +16,8 @@ pub mod mode_colors;
 pub mod surrounding;
 
 pub use candidates::{
-    CANDIDATE_PAGE_SIZE, CandidateMove, CandidateMoveKind, DEFAULT_INLINE_CANDIDATES,
-    candidate_page_move, candidate_page_start, candidate_step,
+    CANDIDATE_PAGE_SIZE, CandidateKey, CandidateMove, CandidateMoveKind, DEFAULT_INLINE_CANDIDATES,
+    candidate_key, candidate_page_move, candidate_page_start, candidate_step,
 };
 pub use display::{DisplayState, display_state};
 pub use mode_colors::{ModeColors, mode_colors};

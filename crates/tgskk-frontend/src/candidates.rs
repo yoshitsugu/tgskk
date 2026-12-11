@@ -124,6 +124,77 @@ pub fn candidate_step(count: usize, selected: usize, forward: bool) -> usize {
     }
 }
 
+/// What a key does while a candidate is selected, for hosts that show the
+/// first `inline_count` candidates inline and the rest in a list (`IBus` and
+/// Windows). `fcitx5` pages its own candidate list and does not use this.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum CandidateKey {
+    /// Not a candidate key here; the session handles it.
+    Session,
+    /// Page Up/Down, Space, x, the arrows, or a number past the last candidate.
+    Move(CandidateMove),
+    /// A number key on the visible list selects this candidate.
+    Select(usize),
+}
+
+const KEY_SPACE: u32 = 0x20;
+const KEY_X: u32 = 0x78;
+const KEY_1: u32 = 0x31;
+const KEY_UP: u32 = 0xff52;
+const KEY_DOWN: u32 = 0xff54;
+const KEY_PAGE_UP: u32 = 0xff55;
+const KEY_PAGE_DOWN: u32 = 0xff56;
+
+/// Decides an unmodified key (X11 keysym) while candidate `selected` of
+/// `count` is chosen. Page Up/Down page from anywhere; Space and x page and
+/// numbers select only while the list is visible; the arrows step.
+#[must_use]
+pub fn candidate_key(
+    count: usize,
+    selected: usize,
+    inline_count: usize,
+    symbol: u32,
+    page_size: usize,
+) -> CandidateKey {
+    if count == 0 {
+        return CandidateKey::Session;
+    }
+    let list = selected >= inline_count;
+    let page = |forward, register_at_end| {
+        CandidateKey::Move(candidate_page_move(
+            count,
+            selected,
+            inline_count,
+            forward,
+            register_at_end,
+            page_size,
+        ))
+    };
+    match symbol {
+        KEY_PAGE_DOWN => page(true, false),
+        KEY_PAGE_UP => page(false, false),
+        KEY_SPACE if list => page(true, true),
+        KEY_X if list => page(false, false),
+        KEY_UP | KEY_DOWN => CandidateKey::Move(CandidateMove {
+            kind: CandidateMoveKind::Choose,
+            index: candidate_step(count, selected, symbol == KEY_DOWN),
+        }),
+        _ if list && symbol >= KEY_1 && ((symbol - KEY_1) as usize) < page_size => {
+            let index = candidate_page_start(selected, inline_count, page_size)
+                .wrapping_add((symbol - KEY_1) as usize);
+            if index < count {
+                CandidateKey::Select(index)
+            } else {
+                CandidateKey::Move(CandidateMove {
+                    kind: STAY,
+                    index: selected,
+                })
+            }
+        }
+        _ => CandidateKey::Session,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -361,5 +432,136 @@ mod tests {
     fn constants_match_the_previous_cpp_headers() {
         assert_eq!(CANDIDATE_PAGE_SIZE, 7);
         assert_eq!(DEFAULT_INLINE_CANDIDATES, 4);
+    }
+
+    /// The Windows `keyView` decision before this change, kept as an
+    /// independent reference. `None` is a key passed to the session.
+    fn windows_key(
+        count: usize,
+        selected: usize,
+        inline: usize,
+        symbol: u32,
+    ) -> Option<CandidateKey> {
+        let list = selected >= inline;
+        if symbol == KEY_PAGE_UP
+            || symbol == KEY_PAGE_DOWN
+            || (list && (symbol == KEY_SPACE || symbol == KEY_X))
+        {
+            return Some(CandidateKey::Move(candidate_page_move(
+                count,
+                selected,
+                inline,
+                symbol == KEY_SPACE || symbol == KEY_PAGE_DOWN,
+                symbol == KEY_SPACE,
+                PAGE,
+            )));
+        }
+        if symbol == KEY_UP || symbol == KEY_DOWN {
+            return Some(CandidateKey::Move(CandidateMove {
+                kind: Choose,
+                index: candidate_step(count, selected, symbol == KEY_DOWN),
+            }));
+        }
+        if list && symbol >= KEY_1 && symbol < KEY_1 + u32::try_from(PAGE).unwrap() {
+            let index = page(selected, inline) + (symbol - KEY_1) as usize;
+            return Some(if index < count {
+                CandidateKey::Select(index)
+            } else {
+                CandidateKey::Move(CandidateMove {
+                    kind: STAY,
+                    index: selected,
+                })
+            });
+        }
+        None
+    }
+
+    #[test]
+    fn candidate_keys_match_the_previous_windows_decision() {
+        let symbols = [
+            KEY_SPACE,
+            KEY_X,
+            KEY_UP,
+            KEY_DOWN,
+            KEY_PAGE_UP,
+            KEY_PAGE_DOWN,
+            0x30,
+            0x31,
+            0x37,
+            0x38,
+            0x39,
+            0x61,
+            0xff0d,
+        ];
+        for count in 1..=16 {
+            for inline in 0..=5 {
+                for selected in 0..count {
+                    for symbol in symbols {
+                        let expected = windows_key(count, selected, inline, symbol)
+                            .unwrap_or(CandidateKey::Session);
+                        assert_eq!(
+                            candidate_key(count, selected, inline, symbol, PAGE),
+                            expected,
+                            "count={count} selected={selected} inline={inline} symbol={symbol:#x}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn candidate_keys_page_select_and_pass_through() {
+        // Inline: Space and numbers belong to the session; Page Up stays.
+        assert_eq!(
+            candidate_key(14, 1, 4, KEY_SPACE, PAGE),
+            CandidateKey::Session
+        );
+        assert_eq!(candidate_key(14, 1, 4, KEY_1, PAGE), CandidateKey::Session);
+        assert_eq!(
+            candidate_key(14, 1, 4, KEY_PAGE_UP, PAGE),
+            CandidateKey::Move(CandidateMove {
+                kind: STAY,
+                index: 1
+            })
+        );
+        // List: Space past the last page registers, numbers select on the page.
+        assert_eq!(
+            candidate_key(14, 11, 4, KEY_SPACE, PAGE),
+            CandidateKey::Move(CandidateMove {
+                kind: Register,
+                index: 13
+            })
+        );
+        assert_eq!(
+            candidate_key(14, 11, 4, KEY_1 + 2, PAGE),
+            CandidateKey::Select(13)
+        );
+        assert_eq!(
+            candidate_key(14, 11, 4, KEY_1 + 3, PAGE),
+            CandidateKey::Move(CandidateMove {
+                kind: STAY,
+                index: 11
+            })
+        );
+        assert_eq!(
+            candidate_key(14, 4, 4, KEY_X, PAGE),
+            CandidateKey::Move(CandidateMove {
+                kind: Choose,
+                index: 3
+            })
+        );
+        assert_eq!(
+            candidate_key(14, 0, 0, KEY_X, PAGE),
+            CandidateKey::Move(CandidateMove {
+                kind: ReturnToReading,
+                index: 0
+            })
+        );
+        assert_eq!(
+            candidate_key(0, 0, 4, KEY_PAGE_DOWN, PAGE),
+            CandidateKey::Session
+        );
+        assert_eq!(candidate_key(14, 11, 4, KEY_1, 0), CandidateKey::Session);
     }
 }

@@ -739,28 +739,23 @@ class Service final : public ITfTextInputProcessorEx,
       return nullptr;
     if (!view->selecting || !view->candidate_count || modifiers)
       return session->key(symbol, modifiers);
-    const size_t count = view->candidate_count;
-    const size_t selected = view->selected;
-    const bool list = selected >= inlineCandidates;
-    if (symbol == TGSKK_KEY_PAGE_UP || symbol == TGSKK_KEY_PAGE_DOWN ||
-        (list && (symbol == ' ' || symbol == 'x'))) {
-      const auto move = tgskk::candidatePageMove(
-          count, selected, inlineCandidates,
-          symbol == ' ' || symbol == TGSKK_KEY_PAGE_DOWN, symbol == ' ');
+    const auto move = tgskk::candidateKey(*view, inlineCandidates, symbol);
+    switch (move.kind) {
+    case tgskk::CandidateMoveKind::Session:
+      break;
+    case tgskk::CandidateMoveKind::Select:
+      return session->select(move.index);
+    case tgskk::CandidateMoveKind::Stay:
+    case tgskk::CandidateMoveKind::Choose:
+      return session->choose(move.index);
+    case tgskk::CandidateMoveKind::Register:
+    case tgskk::CandidateMoveKind::ReturnToReading: {
       const auto *next = session->choose(move.index);
-      if (next && move.kind == tgskk::CandidateMoveKind::Register)
-        return session->key(' ', 0);
-      if (next && move.kind == tgskk::CandidateMoveKind::ReturnToReading)
-        return session->key('x', 0);
-      return next;
+      if (!next)
+        return nullptr;
+      return session->key(
+          move.kind == tgskk::CandidateMoveKind::Register ? ' ' : 'x', 0);
     }
-    if (symbol == TGSKK_KEY_UP || symbol == TGSKK_KEY_DOWN)
-      return session->choose(
-          tgskk::candidateStep(count, selected, symbol == TGSKK_KEY_DOWN));
-    if (list && symbol >= '1' && symbol < '1' + pageSize) {
-      const size_t index =
-          tgskk::candidatePageStart(selected, inlineCandidates) + symbol - '1';
-      return index < count ? session->select(index) : session->choose(selected);
     }
     return session->key(symbol, modifiers);
   }
