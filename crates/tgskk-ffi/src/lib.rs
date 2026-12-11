@@ -20,6 +20,8 @@ mod broker_inputs;
 #[cfg(windows)]
 mod broker_protocol;
 #[cfg(windows)]
+mod broker_services;
+#[cfg(windows)]
 mod broker_session;
 mod candidates;
 mod persistence;

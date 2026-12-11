@@ -1,6 +1,7 @@
 #include "../broker_codec.h"
 #include "tgskk-broker-dictionaries.h"
 #include "tgskk-broker-inputs.h"
+#include "tgskk-broker-services.h"
 #include "tgskk.h"
 #include <memory>
 #include <cstdio>
@@ -73,8 +74,34 @@ static void verifyBrokerDictionaries(const char *path) {
   tgskk_string_free(error);
 }
 
+static void verifyUnavailableServices() {
+  const auto statusFor = [](bool ai, TgskkBrokerServerConfig config) {
+    const std::unique_ptr<TgskkBrokerServices,
+                          decltype(&tgskk_broker_services_free)>
+        services(tgskk_broker_services_new(ai, nullptr, nullptr),
+                 tgskk_broker_services_free);
+    require(services &&
+                tgskk_broker_services_open_server(services.get(), &config),
+            "could not initialize broker services");
+    const auto status = tgskk_broker_services_status(services.get());
+    require(status.ai == 3,
+            "missing broker AI was reported as a running worker");
+    return std::string(status.diagnostic);
+  };
+  TgskkBrokerServerConfig config{};
+  require(statusFor(false, config).empty(),
+          "disabled services returned a diagnostic");
+  require(statusFor(true, config).find("AI worker or model is unavailable") !=
+              std::string::npos,
+          "missing AI lost its diagnostic");
+  config.server_kind = TGSKK_BROKER_SERVER_GOOGLE;
+  require(statusFor(true, config) == "Google SKK helper is unavailable",
+          "missing SKK helper did not take diagnostic priority");
+}
+
 int main(int argc, char **argv) {
   require(argc == 2, "Usage: core-test dictionary");
+  verifyUnavailableServices();
   verifyBrokerDictionaries(argv[1]);
   char *error = nullptr;
   auto *runtime = tgskk_runtime_new(argv[1], "utf-8", nullptr, &error);
