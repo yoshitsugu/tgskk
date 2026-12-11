@@ -25,6 +25,7 @@ struct ServiceStatus {
 }
 
 pub(super) struct TgskkBrokerServices {
+    // Declared in the order the services stop.
     ai: Option<Contained<TgskkZenz>>,
     server: Option<Contained<TgskkSkkserv>>,
     diagnostic: CString,

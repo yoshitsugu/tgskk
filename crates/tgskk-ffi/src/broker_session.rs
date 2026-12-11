@@ -3,7 +3,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use tgskk_core::input::CskkKeyEvent;
 use tgskk_frontend::broker_protocol::{fill_eligibility, is_ascii_passthrough, is_eligible};
 
-use super::{PANIC_DIAGNOSTIC, TgskkSession, TgskkView, diagnostic};
+use super::{PANIC_DIAGNOSTIC, TgskkSession, diagnostic};
 
 impl TgskkSession {
     /// Chooses (`confirm` false) or commits candidate `index` of the
@@ -33,9 +33,8 @@ impl TgskkSession {
     }
 
     /// Drops the surrounding text and network permission, then resets the
-    /// input or, with `mode`, switches to it. Returns the new view, or `None`
-    /// on failure.
-    pub(super) fn reset_or_set_mode(&mut self, mode: Option<u8>) -> Option<&TgskkView> {
+    /// input or, with `mode`, switches to it. Returns false on failure.
+    pub(super) fn reset_or_set_mode(&mut self, mode: Option<u8>) -> bool {
         self.set_context("", "", false);
         self.set_network_allowed(false);
         let ok = match mode {
@@ -43,10 +42,11 @@ impl TgskkSession {
             Some(mode) => self.set_mode(mode).is_some(),
         };
         self.broker.reset();
-        if ok { self.view() } else { None }
+        ok
     }
 
-    /// Which keys the session would process, or `None` once poisoned.
+    /// Which keys the session would process, or `None` once poisoned,
+    /// including by a panic while asking.
     pub(super) fn eligibility(&mut self) -> Option<[u8; 32]> {
         if self.poisoned {
             return None;

@@ -694,7 +694,7 @@ fn the_service_diagnostic_comes_before_the_dictionary_one() {
 }
 
 #[test]
-fn a_new_input_looks_up_missing_words_on_the_shared_server() {
+fn a_connected_input_looks_up_missing_words_on_the_services_server() {
     // The server never answers, so the lookup is left pending.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let services = disabled_services();

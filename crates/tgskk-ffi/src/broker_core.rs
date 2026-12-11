@@ -344,6 +344,8 @@ unsafe extern "C" fn tgskk_broker_core_begin_key(
         return c"Invalid broker request".as_ptr();
     };
     let Err(error) = catch_unwind(AssertUnwindSafe(|| -> Result<(), &CStr> {
+        // Checked before anything changes: a rejected request neither counts as
+        // a key nor clears the previous input's context.
         usable_session(&mut core.inputs, id, &request)?;
         core.last_key = now;
         let activation = core.inputs.key(id).ok_or(c"Session is not initialized")?;
@@ -500,7 +502,7 @@ fn dispatch(
             } else {
                 None
             };
-            if input.reset_or_set_mode(mode).is_none() {
+            if !input.reset_or_set_mode(mode) {
                 return Err(input.error.clone());
             }
         }

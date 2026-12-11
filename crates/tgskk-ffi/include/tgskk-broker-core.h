@@ -40,8 +40,9 @@ uint32_t tgskk_broker_core_check_reload(const TgskkBrokerCore *core,
                                         uint64_t requested, uint64_t actual,
                                         uint8_t loads_dictionary);
 
-/* Consumes store and returns an identity token. The host keeps the OS writer
- * lock until has_store returns false or the core is destroyed. */
+/* Consumes store and returns an identity token. Values borrowed from store
+ * before this call are invalid after it. The host keeps the OS writer lock
+ * until has_store returns false or the core is destroyed. */
 const TgskkBrokerDictionaries *
 tgskk_broker_core_add_store(TgskkBrokerCore *core,
                             TgskkBrokerDictionaries *store);

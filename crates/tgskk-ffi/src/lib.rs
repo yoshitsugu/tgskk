@@ -474,6 +474,7 @@ unsafe extern "C" fn tgskk_session_context(
     right: *const c_char,
     enabled: u8,
 ) -> u8 {
+    // A poisoned session keeps its error even when the texts are invalid.
     let Some(session) = (unsafe { session.as_mut() }).filter(|session| !session.poisoned) else {
         return 0;
     };
@@ -1182,6 +1183,17 @@ mod tests {
             assert_eq!((*view).consumed, 0);
             assert_eq!(message((*view).preedit), "▼漢字");
         }
+    }
+
+    #[test]
+    fn contained_values_keep_a_panic_while_dropping_inside() {
+        struct Failing;
+        impl Drop for Failing {
+            fn drop(&mut self) {
+                panic!("injected drop failure");
+            }
+        }
+        drop(Contained::new(Failing));
     }
 
     #[test]

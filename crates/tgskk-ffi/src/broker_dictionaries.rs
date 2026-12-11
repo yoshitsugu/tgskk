@@ -72,9 +72,9 @@ impl TgskkBrokerDictionaries {
     }
 
     /// Runs the writer's save tick, if the store has a writer.
-    pub(super) fn save(&self, force: bool, last_input: u64, now: u64) {
+    pub(super) fn save(&self, force: bool, last_key: u64, now: u64) {
         if let Some(saver) = &self.saver {
-            saver.borrow_mut().broker_tick(force, last_input, now);
+            saver.borrow_mut().broker_tick(force, last_key, now);
         }
     }
 
@@ -119,10 +119,8 @@ unsafe extern "C" fn tgskk_broker_dictionaries_readonly(
 #[unsafe(no_mangle)]
 unsafe extern "C" fn tgskk_broker_dictionaries_runtime(
     store: *const TgskkBrokerDictionaries,
-) -> *mut TgskkRuntime {
-    unsafe { store.as_ref() }.map_or(ptr::null_mut(), |store| {
-        ptr::from_ref(store.runtime()).cast_mut()
-    })
+) -> *const TgskkRuntime {
+    unsafe { store.as_ref() }.map_or(ptr::null(), |store| ptr::from_ref(store.runtime()))
 }
 
 #[unsafe(no_mangle)]
