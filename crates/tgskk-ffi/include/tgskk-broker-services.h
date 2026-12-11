@@ -38,7 +38,8 @@ tgskk_broker_services_open_server(TgskkBrokerServices *services,
 void tgskk_broker_services_free(TgskkBrokerServices *services);
 void tgskk_broker_services_attach(const TgskkBrokerServices *services,
                                   TgskkSession *session);
-/* The diagnostic borrows services until its next status poll or release. */
+/* The diagnostic borrows services until its next status poll, the next
+ * tgskk_broker_services_open_server call, or release. */
 TgskkBrokerServiceStatus
 tgskk_broker_services_status(TgskkBrokerServices *services);
 
