@@ -619,3 +619,6 @@ unsafe extern "C" fn tgskk_broker_core_reply(
         Err(_) => FAILED_FRAME,
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -33,7 +33,7 @@ impl Drop for TgskkBrokerDictionaries {
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_dictionaries_new(
+pub(super) unsafe extern "C" fn tgskk_broker_dictionaries_new(
     dictionary: *const c_char,
     encoding: *const c_char,
     writable_path: *const c_char,
@@ -119,4 +119,56 @@ pub(super) unsafe extern "C" fn tgskk_broker_dictionaries_diagnostic(
     store: *const TgskkBrokerDictionaries,
 ) -> *const c_char {
     unsafe { store.as_ref() }.map_or(c"".as_ptr(), |store| store.diagnostic.as_ptr())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::ffi::{CStr, CString};
+
+    use super::*;
+    use crate::tgskk_string_free;
+
+    fn dictionary() -> CString {
+        CString::new(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../examples/SKK-JISYO.demo.utf8"
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn read_only_dictionaries_report_the_lock() {
+        let path = dictionary();
+        let mut error = ptr::null_mut();
+        unsafe {
+            let store = tgskk_broker_dictionaries_new(
+                path.as_ptr(),
+                c"utf-8".as_ptr(),
+                ptr::null(),
+                &raw mut error,
+            );
+            assert!(!store.is_null());
+            assert!(error.is_null());
+            assert!(!tgskk_broker_dictionaries_runtime(store).is_null());
+            assert!(tgskk_broker_dictionaries_saver(store).is_null());
+            tgskk_broker_dictionaries_readonly(store, path.as_ptr());
+            let diagnostic = CStr::from_ptr(tgskk_broker_dictionaries_diagnostic(store));
+            assert!(diagnostic.to_string_lossy().contains("read-only"));
+            tgskk_broker_dictionaries_free(store);
+
+            let bad = tgskk_broker_dictionaries_new(
+                path.as_ptr(),
+                c"bad".as_ptr(),
+                ptr::null(),
+                &raw mut error,
+            );
+            assert!(bad.is_null());
+            assert!(
+                CStr::from_ptr(error)
+                    .to_string_lossy()
+                    .starts_with("Cannot initialize broker dictionary:")
+            );
+            tgskk_string_free(error);
+        }
+    }
 }
