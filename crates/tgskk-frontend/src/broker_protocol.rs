@@ -45,6 +45,16 @@ pub enum Op {
     Status,
 }
 
+impl Op {
+    #[must_use]
+    pub fn is_action(self) -> bool {
+        matches!(
+            self,
+            Self::Key | Self::Choose | Self::Select | Self::Reset | Self::Mode
+        )
+    }
+}
+
 impl TryFrom<u32> for Op {
     type Error = Error;
 
@@ -138,6 +148,27 @@ pub fn is_ascii_passthrough(mode: u32, symbol: u32, modifiers: u32) -> bool {
     mode == ASCII_MODE && eligibility(symbol, modifiers) == Eligibility::PlainAscii
 }
 
+pub fn fill_eligibility(bits: &mut [u8; 32], mut may_process: impl FnMut(u32, u32) -> bool) {
+    for modifiers in [0, SHIFT, CONTROL, SHIFT | CONTROL] {
+        for symbol in (0x20..=0x7e).chain(SPECIAL_KEYS) {
+            if let Eligibility::Bit(index) = eligibility(symbol, modifiers)
+                && may_process(symbol, modifiers)
+            {
+                bits[index / 8] |= 1 << (index % 8);
+            }
+        }
+    }
+}
+
+#[must_use]
+pub fn is_eligible(mode: u32, bits: &[u8; 32], symbol: u32, modifiers: u32) -> bool {
+    match eligibility(symbol, modifiers) {
+        Eligibility::Unsupported => false,
+        Eligibility::PlainAscii => mode != ASCII_MODE,
+        Eligibility::Bit(index) => bits[index / 8] & (1 << (index % 8)) != 0,
+    }
+}
+
 impl Request<'_> {
     pub fn encode(&self) -> Result<Vec<u8>, Error> {
         let mut writer = Writer::new();
@@ -190,11 +221,7 @@ impl<'a> Request<'a> {
 impl Snapshot<'_> {
     #[must_use]
     pub fn eligible(&self, symbol: u32, modifiers: u32) -> bool {
-        match eligibility(symbol, modifiers) {
-            Eligibility::Unsupported => false,
-            Eligibility::PlainAscii => self.mode != ASCII_MODE,
-            Eligibility::Bit(index) => self.eligibility[index / 8] & (1 << (index % 8)) != 0,
-        }
+        is_eligible(self.mode, &self.eligibility, symbol, modifiers)
     }
 
     pub fn encode(&self) -> Result<Vec<u8>, Error> {

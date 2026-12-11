@@ -1,21 +1,22 @@
-use std::{ffi::c_char, ptr};
+use std::{
+    ffi::c_char,
+    panic::{AssertUnwindSafe, catch_unwind},
+    ptr,
+};
+
+use tgskk_core::input::CskkKeyEvent;
+use tgskk_frontend::broker_protocol::{fill_eligibility, is_ascii_passthrough, is_eligible};
 
 use super::{
-    TgskkSession, TgskkView, skkserv::tgskk_session_network_allowed, string_arg,
-    tgskk_session_choose, tgskk_session_context, tgskk_session_reset, tgskk_session_select,
-    tgskk_session_set_mode, tgskk_session_view,
+    PANIC_DIAGNOSTIC, TgskkSession, TgskkView, diagnostic, skkserv::tgskk_session_network_allowed,
+    string_arg, tgskk_session_choose, tgskk_session_context, tgskk_session_reset,
+    tgskk_session_select, tgskk_session_set_mode, tgskk_session_view,
 };
 
 #[repr(C)]
 struct KeyPolicy {
     modifiers: u32,
     network: u8,
-}
-
-#[repr(C)]
-struct SessionStatus {
-    generation: u64,
-    pending: u8,
 }
 
 #[unsafe(no_mangle)]
@@ -132,15 +133,46 @@ unsafe extern "C" fn tgskk_broker_reset_or_set_mode(
 }
 
 #[unsafe(no_mangle)]
-unsafe extern "C" fn tgskk_broker_session_status(session: *const TgskkSession) -> SessionStatus {
-    unsafe { session.as_ref() }.map_or(
-        SessionStatus {
-            generation: 0,
-            pending: 0,
-        },
-        |session| SessionStatus {
-            generation: session.broker.generation(),
-            pending: u8::from(session.broker.pending()),
-        },
+unsafe extern "C" fn tgskk_broker_fill_eligibility(
+    session: *mut TgskkSession,
+    bits: *mut [u8; 32],
+) -> u8 {
+    let (Some(session), Some(bits)) = (unsafe { session.as_mut() }, unsafe { bits.as_mut() })
+    else {
+        return 0;
+    };
+    if session.poisoned {
+        return 0;
+    }
+    if catch_unwind(AssertUnwindSafe(|| {
+        fill_eligibility(bits, |symbol, modifiers| {
+            session
+                .input
+                .may_process(&CskkKeyEvent::from_fcitx_keyevent(symbol, modifiers, false))
+        });
+    }))
+    .is_err()
+    {
+        session.poisoned = true;
+        session.error = diagnostic(PANIC_DIAGNOSTIC);
+        return 0;
+    }
+    1
+}
+
+#[unsafe(no_mangle)]
+unsafe extern "C" fn tgskk_broker_is_eligible(
+    mode: u32,
+    bits: *const [u8; 32],
+    symbol: u32,
+    modifiers: u32,
+) -> u8 {
+    u8::from(
+        unsafe { bits.as_ref() }.is_some_and(|bits| is_eligible(mode, bits, symbol, modifiers)),
     )
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn tgskk_broker_is_ascii_passthrough(mode: u32, symbol: u32, modifiers: u32) -> u8 {
+    u8::from(is_ascii_passthrough(mode, symbol, modifiers))
 }

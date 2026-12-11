@@ -2,6 +2,7 @@
 #pragma once
 #include "../common/candidates.h"
 #include "broker_platform.h"
+#include "tgskk-broker-session.h"
 #include "tgskk.h"
 #include <array>
 #include <stdexcept>
@@ -47,35 +48,11 @@ struct Snapshot {
   bool failed = false;
   bool eligible(uint32_t symbol, uint32_t modifiers) const;
 };
-inline constexpr std::array<uint32_t, 10> specialKeys = {
-    TGSKK_KEY_BACKSPACE, TGSKK_KEY_TAB,      TGSKK_KEY_RETURN, TGSKK_KEY_ESCAPE,
-    TGSKK_KEY_LEFT,      TGSKK_KEY_UP,       TGSKK_KEY_RIGHT,  TGSKK_KEY_DOWN,
-    TGSKK_KEY_PAGE_UP,   TGSKK_KEY_PAGE_DOWN};
-inline int eligibilityIndex(uint32_t symbol, uint32_t modifiers) {
-  if (modifiers & ~(TGSKK_MOD_SHIFT | TGSKK_MOD_CONTROL))
-    return -1;
-  if (symbol >= 0x20 && symbol <= 0x7e) {
-    if (!(modifiers & TGSKK_MOD_CONTROL))
-      return -2;
-    return static_cast<int>((modifiers & TGSKK_MOD_SHIFT ? 95 : 0) + symbol -
-                            0x20);
-  }
-  for (size_t i = 0; i < specialKeys.size(); ++i)
-    if (symbol == specialKeys[i])
-      return static_cast<int>(190 + i * 4 +
-                              ((modifiers & TGSKK_MOD_CONTROL) ? 2 : 0) +
-                              ((modifiers & TGSKK_MOD_SHIFT) ? 1 : 0));
-  return -1;
-}
 inline bool isAsciiPassthrough(uint32_t mode, uint32_t symbol,
                                uint32_t modifiers) {
-  return mode == asciiMode && eligibilityIndex(symbol, modifiers) == -2;
+  return tgskk_broker_is_ascii_passthrough(mode, symbol, modifiers);
 }
 inline bool Snapshot::eligible(uint32_t symbol, uint32_t modifiers) const {
-  if (isAsciiPassthrough(mode, symbol, modifiers))
-    return false;
-  const int i = eligibilityIndex(symbol, modifiers);
-  return i == -2 ||
-         (i >= 0 && (eligibility[static_cast<size_t>(i) / 8] & (1 << (i % 8))));
+  return tgskk_broker_is_eligible(mode, eligibility.data(), symbol, modifiers);
 }
 } // namespace tgskk::windows

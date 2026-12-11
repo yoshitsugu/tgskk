@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "broker_queue.h"
 #include "broker_rendezvous.h"
-#include "tgskk-broker-session.h"
 #include "../common/candidates.h"
 #include <atomic>
 #include <chrono>
@@ -490,49 +489,16 @@ public:
         scheduleSave(true);
       if (!view)
         throw std::runtime_error(tgskk_session_error(session.input));
-      if (view->candidate_count > 1000000)
-        throw std::runtime_error("Candidate count limit");
-      const auto status = tgskk_broker_session_status(session.input);
-      reply.generation = status.generation;
-      reply.count = static_cast<uint32_t>(view->candidate_count);
-      reply.selected = static_cast<uint32_t>(view->selected);
-      reply.start = static_cast<uint32_t>(
-          tgskk::candidatePageStart(reply.selected, config.inlineCandidates));
-      reply.mode = modeFromLabel(view->mode_label);
-      reply.preedit = view->preedit;
-      reply.label = view->mode_label;
-      const bool action = q.op == Op::Key || q.op == Op::Choose ||
-                          q.op == Op::Select || q.op == Op::Reset ||
-                          q.op == Op::Mode;
-      reply.flags = (action && view->consumed ? 1 : 0) |
-                    (action && view->mode_changed ? 2 : 0) |
-                    (view->selecting ? 4 : 0) | (view->zenz_applied ? 8 : 0) |
-                    (status.pending ? 16 : 0);
-      if (action)
-        reply.committed = view->committed;
-      for (size_t i = reply.start;
-           i < view->candidate_count && i < reply.start + 7; ++i) {
-        const auto *annotation = tgskk_candidate_annotation(session.input, i);
-        reply.candidates.push_back({tgskk_candidate_text(session.input, i),
-                                    annotation ? annotation : ""});
-      }
-      const auto recordEligibility = [&](uint32_t symbol, uint32_t modifiers) {
-        const auto index = eligibilityIndex(symbol, modifiers);
-        if (index < 0)
-          return;
-        const auto eligible =
-            tgskk_session_may_process(session.input, symbol, modifiers);
-        if (eligible < 0)
-          throw std::runtime_error(tgskk_session_error(session.input));
-        if (eligible)
-          reply.eligibility[index / 8] |= 1 << (index % 8);
-      };
-      for (uint32_t modifiers : {0U, 1U, 4U, 5U}) {
-        for (uint32_t symbol = 0x20; symbol <= 0x7e; ++symbol)
-          recordEligibility(symbol, modifiers);
-        for (uint32_t symbol : specialKeys)
-          recordEligibility(symbol, modifiers);
-      }
+      TgskkBrokerSnapshot inputView{};
+      std::array<TgskkBrokerCandidate, tgskk::candidatePageSize> slots{};
+      if (const char *error = tgskk_broker_snapshot_view(
+              session.input, q.sequence, epoch, static_cast<uint32_t>(q.op),
+              config.inlineCandidates, &inputView, slots.data(), slots.size()))
+        throw std::runtime_error(error);
+      reply = copyBrokerSnapshot(inputView);
+      if (!tgskk_broker_fill_eligibility(session.input,
+                                         reply.eligibility.data()))
+        throw std::runtime_error(tgskk_session_error(session.input));
       reply.processedKeys = processedKeys;
       reply.ai =
           engine.services->ai ? tgskk_zenz_status(engine.services->ai) : 3;

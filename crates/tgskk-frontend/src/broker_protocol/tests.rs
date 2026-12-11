@@ -192,3 +192,18 @@ fn eligibility_uses_the_legacy_bit_order() {
     assert!(!record.eligible(u32::from(b'a'), SHIFT));
     assert!(is_ascii_passthrough(ASCII_MODE, u32::from(b'a'), SHIFT));
 }
+
+#[test]
+fn batched_eligibility_visits_each_legacy_bit_once() {
+    let mut calls = 0;
+    let mut bits = [0; 32];
+    fill_eligibility(&mut bits, |symbol, modifiers| {
+        assert!(modifiers & CONTROL != 0 || SPECIAL_KEYS.contains(&symbol));
+        calls += 1;
+        true
+    });
+    assert_eq!(calls, 230);
+    assert_eq!(bits[..28], [255; 28]);
+    assert_eq!(bits[28], 63);
+    assert_eq!(bits[29..], [0; 3]);
+}
