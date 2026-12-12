@@ -286,18 +286,8 @@ mod tests {
         assert_eq!(truncate_right_line("aあい漢", usize::MAX), "aあい漢");
     }
 
-    /// The previous fcitx5 `suffix()` counted Unicode scalar values.
-    fn cpp_suffix(text: &str) -> String {
-        truncate_left(text, 96).to_owned()
-    }
-
-    /// The previous `IBus` `linePrefix()`.
-    fn cpp_line_prefix(text: &str) -> String {
-        truncate_right_line(text, 32).to_owned()
-    }
-
     #[test]
-    fn truncation_cases_match_the_previous_adapters() {
+    fn truncate_left_keeps_the_last_n_chars_for_every_n() {
         let samples = [
             String::new(),
             "a".to_owned(),
@@ -317,11 +307,6 @@ mod tests {
             "改行なしで長い右側".repeat(10),
         ];
         for sample in samples {
-            assert_eq!(truncate_left(&sample, MAX_LEFT_CHARS), cpp_suffix(&sample));
-            assert_eq!(
-                truncate_right_line(&sample, MAX_RIGHT_CHARS),
-                cpp_line_prefix(&sample)
-            );
             for boundary in 0..=sample.chars().count() + 1 {
                 let cut = truncate_left(&sample, boundary);
                 assert!(sample.ends_with(cut));
