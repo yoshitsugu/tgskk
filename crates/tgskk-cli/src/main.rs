@@ -1,6 +1,6 @@
 use std::{env, error::Error, fs, process::ExitCode};
+use tgskk_core::Dictionary;
 use tgskk_core::input::{CskkKeyEvent, InputSession};
-use tgskk_core::{Dictionary, Engine};
 
 fn run() -> Result<(), Box<dyn Error>> {
     let args: Vec<_> = env::args().skip(1).collect();
@@ -26,8 +26,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         return Err("usage: tgskk <UTF-8 dictionary> <reading>\n       tgskk keys <dictionary> <encoding> '<space-separated key names>'".into());
     };
     let dictionary = Dictionary::parse_utf8(&fs::read_to_string(dictionary_path)?)?;
-    let mut engine = Engine::new(dictionary, 0);
-    for candidate in engine.lookup(reading).iter() {
+    for candidate in dictionary.lookup(reading) {
         match &candidate.annotation {
             Some(annotation) => println!("{}\t{}", candidate.text, annotation),
             None => println!("{}", candidate.text),

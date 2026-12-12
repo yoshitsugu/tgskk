@@ -1,4 +1,4 @@
-use std::{collections::HashMap, error::Error, fmt, sync::Arc};
+use std::{collections::HashMap, error::Error, fmt};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Candidate {
@@ -20,9 +20,8 @@ impl fmt::Display for DictionaryError {
 
 impl Error for DictionaryError {}
 
-#[derive(Default)]
 pub struct Dictionary {
-    entries: HashMap<String, Arc<[Candidate]>>,
+    entries: HashMap<String, Box<[Candidate]>>,
 }
 
 impl Dictionary {
@@ -78,7 +77,9 @@ impl Dictionary {
     }
 
     #[must_use]
-    pub fn lookup(&self, reading: &str) -> Arc<[Candidate]> {
-        self.entries.get(reading).cloned().unwrap_or_default()
+    pub fn lookup(&self, reading: &str) -> &[Candidate] {
+        self.entries
+            .get(reading)
+            .map_or(&[], |candidates| candidates)
     }
 }

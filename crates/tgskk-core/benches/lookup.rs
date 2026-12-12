@@ -1,5 +1,5 @@
 use std::{fmt::Write, hint::black_box, time::Instant};
-use tgskk_core::{Dictionary, Engine};
+use tgskk_core::Dictionary;
 
 fn measure(name: &str, mut lookup: impl FnMut()) {
     for _ in 0..10_000 {
@@ -30,12 +30,5 @@ fn main() {
     println!("synthetic 10,000 entries, parse={:?}", start.elapsed());
     measure("dictionary hit", || {
         black_box(dictionary.lookup(black_box("よみ1234")));
-    });
-    let mut engine = Engine::new(dictionary, 256);
-    measure("cached hit", || {
-        black_box(engine.lookup(black_box("よみ1234")));
-    });
-    measure("cached miss", || {
-        black_box(engine.lookup(black_box("未登録")));
     });
 }
