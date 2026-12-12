@@ -468,7 +468,7 @@ void serverCases(const std::wstring &program, const std::wstring &dictionary) {
                        "\nPort=" + std::to_string(server.port) + "\n");
     auto remote = missing.connect();
     type(*remote, "Kisha ", {}, 6);
-    require((remote->current.flags & 16) &&
+    require((remote->current.flags & TGSKK_BROKER_FLAG_LOOKUP_PENDING) &&
                 remote->current.preedit == "▽きしゃ",
             "pending lookup did not preserve reading");
     waitUntil([&] { return server.requests == 1; },
@@ -476,21 +476,23 @@ void serverCases(const std::wstring &program, const std::wstring &dictionary) {
     waitUntil(
         [&] {
           key(*remote, ' ', 0, {}, 6);
-          return (remote->current.flags & 4) != 0;
+          return (remote->current.flags & TGSKK_BROKER_FLAG_SELECTING) != 0;
         },
         "cached remote candidate unavailable");
     require(first(*remote) == "汽車", "wrong server encoding/result");
     remote->perform(Op::Reset);
     type(*remote, "Mihon ", {}, 4);
-    require(!(remote->current.flags & 16), "network opt-out queued a lookup");
+    require(!(remote->current.flags & TGSKK_BROKER_FLAG_LOOKUP_PENDING),
+            "network opt-out queued a lookup");
     require(server.requests == 1, "network opt-out sent data");
     remote->perform(Op::Reset);
     type(*remote, "KaKu", {}, 6);
-    require(remote->current.flags & 16, "okuri lookup was not pending");
+    require(remote->current.flags & TGSKK_BROKER_FLAG_LOOKUP_PENDING,
+            "okuri lookup was not pending");
     waitUntil(
         [&] {
           key(*remote, ' ', 0, {}, 6);
-          return (remote->current.flags & 4) != 0;
+          return (remote->current.flags & TGSKK_BROKER_FLAG_SELECTING) != 0;
         },
         "late okuri lookup unavailable");
     require(remote->current.preedit == "▼書く",
@@ -513,16 +515,17 @@ void serverCases(const std::wstring &program, const std::wstring &dictionary) {
     waitUntil(
         [&] {
           key(*connection, ' ', 0, {}, 6);
-          return !(connection->current.flags & 16);
+          return !(connection->current.flags &
+                   TGSKK_BROKER_FLAG_LOOKUP_PENDING);
         },
         "cached miss remained pending");
-    require(!(connection->current.flags & 4) &&
+    require(!(connection->current.flags & TGSKK_BROKER_FLAG_SELECTING) &&
                 connection->current.preedit != "▽きしゃ",
             "miss did not enter registration");
     connection->perform(Op::Reset);
     type(*connection, "Mihon ", {}, 6);
     key(*connection, ' ', TGSKK_MOD_SHIFT, {}, 6);
-    require(!(connection->current.flags & 16) &&
+    require(!(connection->current.flags & TGSKK_BROKER_FLAG_LOOKUP_PENDING) &&
                 connection->current.preedit != "▽みほん",
             "Shift-Space did not force registration");
     connection.reset();
@@ -539,7 +542,7 @@ void serverCases(const std::wstring &program, const std::wstring &dictionary) {
     waitUntil(
         [&] {
           key(*connection, ' ', 0, {}, 6);
-          return (connection->current.flags & 4) != 0;
+          return (connection->current.flags & TGSKK_BROKER_FLAG_SELECTING) != 0;
         },
         "Google helper lookup unavailable");
     require(first(*connection) == "汽車", "Google UTF-8 helper conversion");
@@ -548,7 +551,7 @@ void serverCases(const std::wstring &program, const std::wstring &dictionary) {
     waitUntil(
         [&] {
           key(*connection, ' ', 0, {}, 6);
-          return (connection->current.flags & 4) != 0;
+          return (connection->current.flags & TGSKK_BROKER_FLAG_SELECTING) != 0;
         },
         "second Google helper lookup unavailable");
     require(first(*connection) == "漢字" &&
@@ -975,7 +978,8 @@ void aiCases(const std::wstring &program, const std::wstring &dictionary,
     const auto deadline = monotonicMillis() + 500;
     do {
       key(*a, ' ', 0, "駅で", 7);
-      ranked = first(*a) == "汽車" && (a->current.flags & 8);
+      ranked = first(*a) == "汽車" &&
+               (a->current.flags & TGSKK_BROKER_FLAG_ZENZ_APPLIED);
       if (ranked)
         break;
       a->perform(Op::Reset);
@@ -985,7 +989,8 @@ void aiCases(const std::wstring &program, const std::wstring &dictionary,
   require(ranked, "contextual first candidate was never ready");
   a->perform(Op::Reset);
   type(*b, "Kisha ", {}, 4);
-  require(first(*b) == "記者" && !(b->current.flags & 8),
+  require(first(*b) == "記者" &&
+              !(b->current.flags & TGSKK_BROKER_FLAG_ZENZ_APPLIED),
           "AI/private-context state leaked between clients");
   b->perform(Op::Reset);
   type(*b, "Kisha", "新聞の", 7, 50);
@@ -1000,7 +1005,8 @@ void aiCases(const std::wstring &program, const std::wstring &dictionary,
   require(b->current.committed == "みほん", "custom word registration");
   type(*a, "Kisha", "駅で", 7, 50);
   key(*a, ' ', 0, "駅で", 7);
-  require(first(*a) == "みほん" && !(a->current.flags & 8),
+  require(first(*a) == "みほん" &&
+              !(a->current.flags & TGSKK_BROKER_FLAG_ZENZ_APPLIED),
           "AI overrode protected user-only candidate");
   flush(*a);
   std::vector<double> samples;
@@ -1015,7 +1021,8 @@ void aiCases(const std::wstring &program, const std::wstring &dictionary,
                             .count());
       Sleep(10);
     }
-    require(a->current.flags & 4, "AI typing failed to convert");
+    require(a->current.flags & TGSKK_BROKER_FLAG_SELECTING,
+            "AI typing failed to convert");
   }
   printLatency(samples, "broker conversion keys with real AI worker");
   std::puts("real model context ranking, private context, foreground switching "

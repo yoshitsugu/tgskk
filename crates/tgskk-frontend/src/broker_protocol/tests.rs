@@ -46,7 +46,7 @@ fn snapshot() -> Snapshot<'static> {
         generation: 3,
         processed_keys: 4,
         failed: false,
-        flags: SELECTING,
+        flags: flag::SELECTING,
         selected: 4,
         count: 5,
         start: 4,
@@ -139,7 +139,7 @@ fn rejects_invalid_snapshot_and_limits() {
     bad_status[40] = 2;
     assert_eq!(Snapshot::decode(&bad_status, 4), Err(Error::InvalidStatus));
 
-    record.flags = RELOAD_DEFERRED;
+    record.flags = flag::RELOAD_DEFERRED;
     assert_eq!(
         Snapshot::decode(&record.encode().unwrap(), 4),
         Err(Error::InvalidDeferred),
@@ -206,4 +206,22 @@ fn batched_eligibility_visits_each_legacy_bit_once() {
     assert_eq!(bits[..28], [255; 28]);
     assert_eq!(bits[28], 63);
     assert_eq!(bits[29..], [0; 3]);
+}
+
+#[test]
+fn rejects_unknown_modes_and_flags() {
+    let mut record = snapshot();
+    record.mode = MODE_COUNT - 1;
+    assert!(Snapshot::decode(&record.encode().unwrap(), 4).is_ok());
+    record.mode = MODE_COUNT;
+    assert_eq!(
+        Snapshot::decode(&record.encode().unwrap(), 4),
+        Err(Error::InvalidView)
+    );
+    record.mode = 0;
+    record.flags |= flag::ALL + 1;
+    assert_eq!(
+        Snapshot::decode(&record.encode().unwrap(), 4),
+        Err(Error::InvalidView)
+    );
 }

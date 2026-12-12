@@ -37,7 +37,7 @@ static void verifyBrokerCodec() {
   view.epoch = 2;
   view.generation = 3;
   view.processedKeys = 4;
-  view.flags = 4;
+  view.flags = TGSKK_BROKER_FLAG_SELECTING;
   view.selected = view.start = 4;
   view.count = 5;
   view.mode = 1;
@@ -71,7 +71,8 @@ int main() {
               "queued key was left waiting for dictionary I/O");
       auto deferred = decodeBrokerSnapshot(first->reply);
       require(deferred.sequence == 12 && deferred.epoch == queue.epoch &&
-                  deferred.failed && deferred.flags == reloadDeferred,
+                  deferred.failed &&
+                  deferred.flags == TGSKK_BROKER_FLAG_RELOAD_DEFERRED,
               "queued key lacked an explicit not-executed response");
       key.sequence = 13;
       require(queue.submit({second, key}) && second->ready &&
@@ -85,7 +86,7 @@ int main() {
     for (uint32_t inlineCount : {0U, 2U, 7U}) {
       Snapshot page;
       page.epoch = 1;
-      page.flags = 4;
+      page.flags = TGSKK_BROKER_FLAG_SELECTING;
       page.count = 16;
       page.selected = 8;
       page.start = static_cast<uint32_t>(

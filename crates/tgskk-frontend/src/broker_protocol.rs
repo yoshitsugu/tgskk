@@ -7,9 +7,26 @@ const VERSION: u32 = 2;
 const FRAME_LIMIT: usize = 65_536;
 const STRING_LIMIT: usize = 8_192;
 const CONTEXT_LIMIT: usize = 4_096;
-const SELECTING: u32 = 4;
-pub(crate) const RELOAD_DEFERRED: u32 = 32;
-const ASCII_MODE: u32 = 4;
+
+/// Snapshot flag bits. `TgskkBrokerSnapshotFlag` in
+/// crates/tgskk-ffi/include/tgskk-broker-protocol.h holds the same values.
+pub mod flag {
+    pub const CONSUMED: u32 = 1;
+    pub const MODE_CHANGED: u32 = 2;
+    pub const SELECTING: u32 = 4;
+    pub const ZENZ_APPLIED: u32 = 8;
+    pub const LOOKUP_PENDING: u32 = 16;
+    pub const RELOAD_DEFERRED: u32 = 32;
+    pub(crate) const ALL: u32 =
+        CONSUMED | MODE_CHANGED | SELECTING | ZENZ_APPLIED | LOOKUP_PENDING | RELOAD_DEFERRED;
+}
+
+/// Input-mode numbers on the wire and in `tgskk_session_set_mode` run from 0
+/// to `MODE_COUNT - 1`; tgskk-ffi maps them to the input modes.
+pub const MODE_COUNT: u32 = 5;
+/// The mode number of direct ASCII input, the last mode.
+pub const ASCII_MODE: u32 = MODE_COUNT - 1;
+
 pub(crate) const SHIFT: u32 = 1;
 /// Request permission bits: AI may read the supplied context, the network
 /// may be used, and the request carries the current field's context.
@@ -292,7 +309,7 @@ impl<'a> Snapshot<'a> {
     #[must_use]
     pub fn deferred(sequence: u64, epoch: u64) -> Self {
         Self {
-            flags: RELOAD_DEFERRED,
+            flags: flag::RELOAD_DEFERRED,
             ..Self::failure(sequence, epoch, "")
         }
     }
@@ -346,15 +363,15 @@ impl<'a> Snapshot<'a> {
 
     fn validate(&self, inline_candidates: u32) -> Result<(), Error> {
         if self.epoch == 0
-            || self.flags & !63 != 0
-            || self.mode > 4
+            || self.flags & !flag::ALL != 0
+            || self.mode >= MODE_COUNT
             || self.ai > 3
             || self.persistence > 3
             || self.count > 1_000_000
             || (self.count != 0 && self.selected >= self.count)
             || self.start > self.count
             || self.candidates.len() != CANDIDATE_PAGE_SIZE.min((self.count - self.start) as usize)
-            || (self.flags & SELECTING != 0
+            || (self.flags & flag::SELECTING != 0
                 && (self.count == 0
                     || self.start as usize
                         != candidate_page_start(
@@ -365,7 +382,7 @@ impl<'a> Snapshot<'a> {
         {
             return Err(Error::InvalidView);
         }
-        if self.flags & RELOAD_DEFERRED != 0
+        if self.flags & flag::RELOAD_DEFERRED != 0
             && (!self.failed
                 || self.count != 0
                 || !self.preedit.is_empty()

@@ -228,10 +228,10 @@ const TgskkView *Input::remoteView() {
     diagnostic = s.error;
     lastRemoteError = s.error;
   }
-  cached = {uint8_t(bool(s.flags & 1)),
-            uint8_t(bool(s.flags & 2)),
-            uint8_t(bool(s.flags & 4)),
-            uint8_t(bool(s.flags & 8)),
+  cached = {uint8_t(bool(s.flags & TGSKK_BROKER_FLAG_CONSUMED)),
+            uint8_t(bool(s.flags & TGSKK_BROKER_FLAG_MODE_CHANGED)),
+            uint8_t(bool(s.flags & TGSKK_BROKER_FLAG_SELECTING)),
+            uint8_t(bool(s.flags & TGSKK_BROKER_FLAG_ZENZ_APPLIED)),
             s.selected,
             s.count,
             s.committed.c_str(),

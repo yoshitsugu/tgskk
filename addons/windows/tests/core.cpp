@@ -76,7 +76,7 @@ static void verifyBrokerCore(const char *path) {
 
   const auto selecting = exchange(Op::Key, ' ');
   const auto passive = exchange(Op::Status);
-  require(!passive.failed && (passive.flags & 4) &&
+  require(!passive.failed && (passive.flags & TGSKK_BROKER_FLAG_SELECTING) &&
               passive.processedKeys == 6 && passive.committed.empty() &&
               !passive.candidates.empty() &&
               passive.candidates.front().text == "漢字",
@@ -85,13 +85,14 @@ static void verifyBrokerCore(const char *path) {
   require(stale.failed && stale.error == "Stale candidate selection",
           "broker accepted a stale selection");
   const auto committed = exchange(Op::Select, 0, selecting.generation);
-  require(!committed.failed && (committed.flags & 1) &&
+  require(!committed.failed && (committed.flags & TGSKK_BROKER_FLAG_CONSUMED) &&
               committed.committed == "漢字",
           "broker lost the selected candidate or its consumed flag");
   for (const auto op : {Op::Status, Op::Flush}) {
     const auto afterCommit = exchange(op);
     require(!afterCommit.failed && afterCommit.committed.empty() &&
-                !(afterCommit.flags & 3),
+                !(afterCommit.flags & (TGSKK_BROKER_FLAG_CONSUMED |
+                                       TGSKK_BROKER_FLAG_MODE_CHANGED)),
             "passive broker reply replayed a prior action");
   }
 
