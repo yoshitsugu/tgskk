@@ -196,32 +196,14 @@ static void context(IBusEngine *engine) {
                                s.selection, resources->config.ai);
 }
 // Applies a candidate move or selection and renders the result. Stay changes
-// nothing and keeps the current rendering.
+// nothing and keeps the current rendering; Session keys are handled by key().
 static void apply(IBusEngine *engine, tgskk::CandidateMove move) {
-  auto &s = state(engine);
-  const TgskkView *v = nullptr;
-  switch (move.kind) {
-  case tgskk::CandidateMoveKind::Stay:
-  case tgskk::CandidateMoveKind::Session:
+  if (move.kind == tgskk::CandidateMoveKind::Stay ||
+      move.kind == tgskk::CandidateMoveKind::Session) {
     return;
-  case tgskk::CandidateMoveKind::Select:
-    v = tgskk_session_select(s.session.get(), move.index);
-    break;
-  case tgskk::CandidateMoveKind::Choose:
-    v = tgskk_session_choose(s.session.get(), move.index);
-    break;
-  case tgskk::CandidateMoveKind::Register:
-    v = tgskk_session_choose(s.session.get(), move.index);
-    if (v)
-      v = tgskk_session_key(s.session.get(), IBUS_KEY_space, 0, 0);
-    break;
-  case tgskk::CandidateMoveKind::ReturnToReading:
-    v = tgskk_session_choose(s.session.get(), move.index);
-    if (v)
-      v = tgskk_session_key(s.session.get(), IBUS_KEY_x, 0, 0);
-    break;
   }
-  render(engine, v);
+  auto *session = state(engine).session.get();
+  render(engine, tgskk::applyCandidateMove(move, session));
 }
 static void page(IBusEngine *engine, bool forward) {
   auto &s = state(engine);

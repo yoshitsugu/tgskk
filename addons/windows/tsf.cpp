@@ -740,24 +740,17 @@ class Service final : public ITfTextInputProcessorEx,
     if (!view->selecting || !view->candidate_count || modifiers)
       return session->key(symbol, modifiers);
     const auto move = tgskk::candidateKey(*view, inlineCandidates, symbol);
-    switch (move.kind) {
-    case tgskk::CandidateMoveKind::Session:
-      break;
-    case tgskk::CandidateMoveKind::Select:
-      return session->select(move.index);
-    case tgskk::CandidateMoveKind::Stay:
-    case tgskk::CandidateMoveKind::Choose:
+    if (move.kind == tgskk::CandidateMoveKind::Session)
+      return session->key(symbol, modifiers);
+    // Stay chooses the selected candidate again instead of returning `view`:
+    // that still holds the previous call's committed text and consumed flag,
+    // and Edit would insert the text a second time.
+    if (move.kind == tgskk::CandidateMoveKind::Stay)
       return session->choose(move.index);
-    case tgskk::CandidateMoveKind::Register:
-    case tgskk::CandidateMoveKind::ReturnToReading: {
-      const auto *next = session->choose(move.index);
-      if (!next)
-        return nullptr;
-      return session->key(
-          move.kind == tgskk::CandidateMoveKind::Register ? ' ' : 'x', 0);
-    }
-    }
-    return session->key(symbol, modifiers);
+    return tgskk::applyCandidateMove(
+        move, [&](size_t index) { return session->choose(index); },
+        [&](size_t index) { return session->select(index); },
+        [&](uint32_t next) { return session->key(next, 0); });
   }
   size_t inlineCandidates = tgskk::defaultInlineCandidates;
   bool skkservWithoutInputScope = false;
