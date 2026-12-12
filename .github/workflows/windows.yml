@@ -210,12 +210,11 @@ jobs:
           persist-credentials: false
       - name: Install Rust
         run: rustup toolchain install 1.88.0 --profile minimal
-      - name: Test common core
-        run: cargo +1.88.0 test --workspace --locked
-      - name: Test CSKK with portable keysyms
-        run: cargo +1.88.0 test --manifest-path third_party/cskk/Cargo.toml --workspace --features cskk/capi --target-dir target --locked
-      - name: Test portable Google SKK helper
-        run: cargo +1.88.0 test --manifest-path third_party/gskkserv/Cargo.toml --target-dir target --locked
+      - name: Test the workspace, CSKK with portable keysyms and the Google SKK helper
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: 1.88.0
+        run: bash scripts/test-rust.sh
       - name: Build Windows core
         run: cargo +1.88.0 build --release -p tgskk-ffi --locked
       - name: Build TSF and test harness
