@@ -373,12 +373,7 @@ private:
         state->candidateOffset, forward, registerAtEnd, pageSize);
     if (move.kind == tgskk::CandidateMoveKind::Stay)
       return;
-    view = tgskk_session_choose(session, move.index);
-    if (view && move.kind == tgskk::CandidateMoveKind::Register)
-      view = tgskk_session_key(session, FcitxKey_space, 0, 0);
-    else if (view && move.kind == tgskk::CandidateMoveKind::ReturnToReading)
-      view = tgskk_session_key(session, FcitxKey_x, 0, 0);
-    render(ic, view);
+    render(ic, tgskk::applyCandidateMove(move, session));
   }
 
   void updateContext(InputContext *ic) {
