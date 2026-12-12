@@ -1,6 +1,6 @@
 //! Line-by-line port of the previous `fcitx5` and `IBus` adapters.
 //!
-//! Source: `main` (e7a920e), `addons/fcitx5/tgskk.cpp` and
+//! Source: commit e7a920efa4f5, `addons/fcitx5/tgskk.cpp` and
 //! `addons/ibus/engine.cpp`. Every method keeps the statements and the order
 //! of the C++ it cites, including the old mirror-only forgets and the old
 //! `tgskk_session_context` calls. Nothing here is a design decision: it is the
@@ -13,8 +13,8 @@
 //! - `IBus` `State`: `focused`, `sensitive`, `selection`, `observed`, `left`,
 //!   `right`, `snapshot` plus `forget()` (engine.cpp L85–L104).
 //!
-//! Line numbers refer to `main` (e7a920e) and are checked by
-//! [`sources`](self::sources), which runs on every `cargo test`.
+//! Line numbers refer to that commit. `main` has since rewritten these
+//! adapters, so the port is frozen and the citations are not re-checked.
 //!
 //! Old C++ calls mapped onto fields:
 //!
@@ -59,7 +59,7 @@ pub fn suffix(text: &str) -> String {
 }
 
 /// `fcitx5` `TgskkEngine::linePrefix` (tgskk.cpp L400–L405) and `IBus`
-/// `linePrefix` (engine.cpp L76–L80).
+/// `linePrefix` (engine.cpp L77–L84).
 ///
 /// `text.substr(0, text.find_first_of("\r\n"))`, then the first 32 characters.
 #[must_use]
@@ -136,7 +136,7 @@ impl CppFcitx5 {
     }
 
     /// `TgskkEngine::updateContext` (tgskk.cpp L407–L441), called before every
-    /// key (tgskk.cpp L201) and on activate (tgskk.cpp L353).
+    /// key (tgskk.cpp L201) and when a candidate is confirmed (tgskk.cpp L353).
     ///
     /// `valid` is `surrounding.isValid()`; `focus` is `ic->hasFocus()`.
     ///
@@ -271,7 +271,7 @@ pub struct CppIbus {
 }
 
 impl CppIbus {
-    /// `State` as constructed by `tgskk_engine_init` (engine.cpp L432–L435):
+    /// `State` as constructed by `tgskk_engine_init` (engine.cpp L429–L432):
     /// all flags false, all strings empty.
     #[must_use]
     pub fn new() -> Self {
@@ -336,7 +336,7 @@ impl CppIbus {
     /// `focusIn` (engine.cpp L344–L361). The property registration and
     /// `ibus_engine_get_surrounding_text` have no mirror effect.
     pub fn focus_in(&mut self) {
-        // L346–L351
+        // L346–L350
         self.focused = false;
         self.forget();
         self.reset();
@@ -453,9 +453,6 @@ impl Default for CppIbus {
         Self::new()
     }
 }
-
-#[cfg(test)]
-pub mod sources;
 
 #[cfg(test)]
 pub mod tests;

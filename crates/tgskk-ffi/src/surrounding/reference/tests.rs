@@ -14,7 +14,7 @@ fn chars(count: usize, fill: char) -> String {
 
 #[test]
 fn caret_offset_matches_character_counting() {
-    // fcitx5 tgskk.cpp L427 uses utf8::ncharByteLength, IBus engine.cpp L383
+    // fcitx5 tgskk.cpp L427 uses utf8::ncharByteLength, IBus engine.cpp L381
     // uses g_utf8_offset_to_pointer; both count characters.
     assert_eq!(caret_offset("", 0), Some(0));
     assert_eq!(caret_offset("駅で", 2), Some(6));
@@ -32,7 +32,7 @@ fn suffix_keeps_the_last_96_chars() {
 
 #[test]
 fn line_prefix_stops_at_break_then_32_chars() {
-    // tgskk.cpp L400–L405, engine.cpp L76–L80.
+    // tgskk.cpp L400–L405, engine.cpp L77–L84.
     assert_eq!(line_prefix("駅で\r\nに乗る"), "駅で");
     assert_eq!(line_prefix("\n先頭"), "");
     assert_eq!(line_prefix(&chars(33, 'あ')), chars(32, 'あ'));
