@@ -1,5 +1,6 @@
 #pragma once
 #include "tgskk.h"
+#include "../common/ffi.h"
 #include "config.h"
 #include <ibus.h>
 #include <memory>
@@ -7,9 +8,9 @@
 namespace tgskk_ibus {
 struct Resources {
   Config config;
-  TgskkRuntime *runtime = nullptr;
-  TgskkZenz *ai = nullptr;
-  TgskkSkkserv *server = nullptr;
+  tgskk::ffi::RuntimePtr runtime;
+  tgskk::ffi::ZenzPtr ai;
+  tgskk::ffi::SkkservPtr server;
   guint saveTimer = 0;
   explicit Resources(Config config);
   ~Resources();
