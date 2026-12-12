@@ -45,9 +45,10 @@ jobs:
       - name: Install Rust
         run: rustup toolchain install 1.88.0 --profile minimal
       - name: Build FFI and helper
-        run: |
-          cargo +1.88.0 build -p tgskk-ffi --locked
-          cargo +1.88.0 build --manifest-path third_party/gskkserv/Cargo.toml --target-dir target --locked
+        shell: bash
+        env:
+          RUSTUP_TOOLCHAIN: 1.88.0
+        run: bash scripts/build-native-deps.sh
       - name: Prepare worker headers without model weights
         run: python scripts/setup-zenz.py --prepare-only --no-model
       - name: Configure and analyze Linux C++

@@ -12,8 +12,7 @@ case "${1:-}" in
     python3 scripts/setup-zenz.py --prepare-only --no-model
     ;;
   build)
-    cargo build --release --locked --offline -p tgskk-ffi
-    cargo build --release --locked --offline --manifest-path third_party/gskkserv/Cargo.toml --target-dir "$project_root/target"
+    bash scripts/build-native-deps.sh --release --offline
     python3 scripts/setup-zenz.py --offline --no-model --prefix /usr --jobs "$CMAKE_BUILD_PARALLEL_LEVEL"
     cmake -S addons/fcitx5 -B build/fcitx5 -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr -DTGSKK_INSTALL_GOOGLE_HELPER=OFF
     cmake --build build/fcitx5
@@ -21,6 +20,7 @@ case "${1:-}" in
     cmake --build build/ibus
     ;;
   check)
+    # Not scripts/test-rust.sh: the CSKK tests need dev-dependencies that prepare does not fetch for offline builds.
     cargo test --workspace --locked --offline
     cargo test --manifest-path third_party/gskkserv/Cargo.toml --locked --offline --target-dir "$project_root/target"
     python3 -m unittest discover -s scripts/tests
