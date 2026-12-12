@@ -739,8 +739,9 @@ unsafe extern "C" fn tgskk_session_set_mode(
     unsafe { view_ptr(session, |session| session.set_mode(mode)) }
 }
 
-/// Mode numbers of `tgskk_session_set_mode` and `tgskk_broker_mode_from_label`.
-const MODES: [tgskk_core::input::InputMode; 5] = {
+/// Mode numbers of `tgskk_session_set_mode`, `tgskk_broker_mode_from_label`
+/// and broker snapshots; tgskk-frontend's broker protocol uses the same.
+const MODES: [tgskk_core::input::InputMode; tgskk_frontend::broker_protocol::MODE_COUNT as usize] = {
     use tgskk_core::input::InputMode;
     [
         InputMode::Hiragana,
@@ -750,6 +751,20 @@ const MODES: [tgskk_core::input::InputMode; 5] = {
         InputMode::Ascii,
     ]
 };
+
+/// The number of `mode` in `MODES`. The match fails to compile when a mode is
+/// added; `mode_numbers_match_the_broker_protocol` keeps it in step with `MODES`.
+#[cfg(any(windows, test))]
+fn mode_number_of(mode: tgskk_core::input::InputMode) -> u8 {
+    use tgskk_core::input::InputMode;
+    match mode {
+        InputMode::Hiragana => 0,
+        InputMode::Katakana => 1,
+        InputMode::HankakuKatakana => 2,
+        InputMode::Zenkaku => 3,
+        InputMode::Ascii => 4,
+    }
+}
 
 /// The mode number for a view's mode label; unknown labels are hiragana.
 #[cfg(any(windows, test))]
@@ -884,6 +899,18 @@ mod tests {
             }
         }
         result
+    }
+
+    #[test]
+    fn mode_numbers_match_the_broker_protocol() {
+        use tgskk_frontend::broker_protocol::ASCII_MODE;
+        for (number, &mode) in MODES.iter().enumerate() {
+            assert_eq!(usize::from(mode_number_of(mode)), number);
+        }
+        assert_eq!(
+            MODES[ASCII_MODE as usize],
+            tgskk_core::input::InputMode::Ascii
+        );
     }
 
     #[test]

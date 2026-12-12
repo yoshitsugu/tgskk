@@ -1,7 +1,7 @@
 //! Windows broker client policy: reply acceptance, reconnect scheduling and
 //! the local-fallback decisions that do not depend on the transport.
 
-use crate::broker_protocol::{ACTIVE, AI, NETWORK, Op, RELOAD_DEFERRED};
+use crate::broker_protocol::{ACTIVE, AI, NETWORK, Op, flag};
 use crate::broker_settings::ReloadBackoff;
 
 const FIRST_RETRY_MS: u64 = 1_000;
@@ -30,7 +30,7 @@ pub fn classify_reply(
 ) -> Reply {
     if reply_sequence != sequence || (epoch != 0 && epoch != reply_epoch) {
         Reply::Stale
-    } else if flags & RELOAD_DEFERRED != 0 {
+    } else if flags & flag::RELOAD_DEFERRED != 0 {
         Reply::Reloading
     } else if failed {
         Reply::Rejected
@@ -133,10 +133,17 @@ mod tests {
         assert_eq!(classify_reply(3, 0, 3, 9, 0, false), Reply::Accepted);
         assert_eq!(classify_reply(3, 9, 3, 9, 0, false), Reply::Accepted);
         assert_eq!(classify_reply(3, 9, 2, 9, 0, false), Reply::Stale);
-        assert_eq!(classify_reply(3, 9, 3, 8, 32, true), Reply::Stale);
-        assert_eq!(classify_reply(3, 9, 3, 9, 32, true), Reply::Reloading);
-        assert_eq!(classify_reply(3, 9, 3, 9, 1, true), Reply::Rejected);
-        assert_eq!(classify_reply(3, 9, 3, 9, 32, false), Reply::Reloading);
+        let deferred = flag::RELOAD_DEFERRED;
+        assert_eq!(classify_reply(3, 9, 3, 8, deferred, true), Reply::Stale);
+        assert_eq!(classify_reply(3, 9, 3, 9, deferred, true), Reply::Reloading);
+        assert_eq!(
+            classify_reply(3, 9, 3, 9, flag::CONSUMED, true),
+            Reply::Rejected
+        );
+        assert_eq!(
+            classify_reply(3, 9, 3, 9, deferred, false),
+            Reply::Reloading
+        );
     }
 
     #[test]

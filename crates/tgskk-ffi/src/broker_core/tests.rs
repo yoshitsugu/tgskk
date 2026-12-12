@@ -7,7 +7,11 @@ use std::ffi::{CStr, CString, c_char};
 use std::ptr;
 use std::time::{Duration, Instant};
 
-use tgskk_frontend::broker_protocol::{ACTIVE, AI, NETWORK, Op, Request, Snapshot, is_eligible};
+use tgskk_frontend::broker_protocol::{
+    ACTIVE, AI, ASCII_MODE, MODE_COUNT, NETWORK, Op, Request, Snapshot,
+    flag::{CONSUMED, LOOKUP_PENDING, MODE_CHANGED, RELOAD_DEFERRED, SELECTING},
+    is_eligible,
+};
 
 use super::{
     KeyResult, PreparedEngine, TgskkBrokerCore, tgskk_broker_core_add_store,
@@ -29,12 +33,7 @@ use crate::broker_services::{
 use crate::tgskk_string_free;
 
 const INLINE_CANDIDATES: u32 = 4;
-const CONSUMED: u32 = 1;
-const MODE_CHANGED: u32 = 2;
-const SELECTING: u32 = 4;
-const LOOKUP_PENDING: u32 = 16;
 const BACK_SPACE: u32 = 0xff08;
-const RELOAD_DEFERRED: u32 = 32;
 // `TGSKK_BROKER_RELOAD_*` in crates/tgskk-ffi/include/tgskk-broker-core.h.
 const RELOAD_WITHOUT_PAUSE: u32 = 0;
 const RELOAD_MISMATCH: u32 = 1;
@@ -503,15 +502,15 @@ fn reset_and_mode_clear_the_composition() {
     assert!(!katakana.failed, "{}", katakana.error);
     assert_eq!((katakana.mode, katakana.preedit.as_str()), (1, ""));
 
-    for mode in 0..=4 {
+    for mode in 0..MODE_COUNT {
         let changed = broker.exchange_with(1, Op::Mode, mode, 0);
         assert!(!changed.failed, "{}", changed.error);
         assert_eq!(changed.mode, mode);
     }
-    let invalid = broker.exchange_with(1, Op::Mode, 5, 0);
+    let invalid = broker.exchange_with(1, Op::Mode, MODE_COUNT, 0);
     assert!(invalid.failed);
     assert_eq!(invalid.error, "Invalid input mode");
-    assert_eq!(broker.exchange(Op::Status).mode, 4);
+    assert_eq!(broker.exchange(Op::Status).mode, ASCII_MODE);
 }
 
 #[test]

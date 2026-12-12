@@ -8,7 +8,7 @@ use std::{
 
 use tgskk_frontend::{
     broker_inputs::BrokerInputs,
-    broker_protocol::{ACTIVE, AI, Op, Request, Snapshot},
+    broker_protocol::{ACTIVE, AI, MODE_COUNT, Op, Request, Snapshot},
     broker_settings::{ReloadBackoff, fingerprint},
 };
 
@@ -496,7 +496,7 @@ fn dispatch(
         Op::Reset | Op::Mode => {
             let mode = u8::try_from(request.argument)
                 .ok()
-                .filter(|mode| *mode <= 4);
+                .filter(|&mode| u32::from(mode) < MODE_COUNT);
             let mode = if request.op == Op::Mode {
                 Some(mode.ok_or(c"Invalid input mode")?)
             } else {

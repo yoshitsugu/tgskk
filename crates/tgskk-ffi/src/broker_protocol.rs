@@ -1,13 +1,12 @@
 use std::{ffi::c_char, mem::ManuallyDrop, panic::catch_unwind, ptr, slice, str};
 
-use tgskk_core::input::InputMode;
 use tgskk_frontend::{
     CANDIDATE_PAGE_SIZE,
-    broker_protocol::{Candidate, Error, Op, Request, Snapshot},
+    broker_protocol::{Candidate, Error, Op, Request, Snapshot, flag},
     candidate_page_start,
 };
 
-use super::TgskkSession;
+use super::{TgskkSession, mode_number_of};
 
 #[repr(C)]
 pub(super) struct Bytes {
@@ -372,18 +371,13 @@ pub(super) fn input_snapshot(
         })
         .collect::<Option<_>>()?;
     let action = op.is_action();
-    let flags = u32::from(action && view.consumed != 0)
-        | (u32::from(action && view.mode_changed != 0) << 1)
-        | (u32::from(view.selecting != 0) << 2)
-        | (u32::from(view.zenz_applied != 0) << 3)
-        | (u32::from(session.broker.pending()) << 4);
-    let mode = match session.input.input_mode() {
-        InputMode::Hiragana => 0,
-        InputMode::Katakana => 1,
-        InputMode::HankakuKatakana => 2,
-        InputMode::Zenkaku => 3,
-        InputMode::Ascii => 4,
-    };
+    let set = |on: bool, bit: u32| if on { bit } else { 0 };
+    let flags = set(action && view.consumed != 0, flag::CONSUMED)
+        | set(action && view.mode_changed != 0, flag::MODE_CHANGED)
+        | set(view.selecting != 0, flag::SELECTING)
+        | set(view.zenz_applied != 0, flag::ZENZ_APPLIED)
+        | set(session.broker.pending(), flag::LOOKUP_PENDING);
+    let mode = u32::from(mode_number_of(session.input.input_mode()));
     Some(Snapshot {
         sequence,
         epoch,

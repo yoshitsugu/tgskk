@@ -143,24 +143,26 @@ mod tests {
     use std::ffi::CString;
     use tgskk_frontend::{CANDIDATE_PAGE_SIZE, DEFAULT_INLINE_CANDIDATES};
 
-    fn header() -> String {
-        std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/include/tgskk.h")).unwrap()
-    }
-
-    /// The C++ adapters use these enumerators as compile-time constants; a
-    /// value change in either language must fail here.
-    fn header_value(name: &str) -> i64 {
-        let header = header();
+    /// The C++ adapters use the enumerators of the headers in include/ as
+    /// compile-time constants; a value change in either language must fail
+    /// in a test that compares them.
+    fn header_value_in(file: &str, name: &str) -> i64 {
+        let path = format!("{}/include/{file}", env!("CARGO_MANIFEST_DIR"));
+        let header = std::fs::read_to_string(path).unwrap();
         let prefix = format!("{name} = ");
         let line = header
             .lines()
             .find(|line| line.trim_start().starts_with(&prefix))
-            .unwrap_or_else(|| panic!("{name} is missing from tgskk.h"));
+            .unwrap_or_else(|| panic!("{name} is missing from {file}"));
         line[line.find('=').unwrap() + 1..]
             .trim()
             .trim_end_matches(',')
             .parse()
             .unwrap()
+    }
+
+    fn header_value(name: &str) -> i64 {
+        header_value_in("tgskk.h", name)
     }
 
     #[test]
@@ -186,6 +188,25 @@ mod tests {
         }
         assert_eq!(header_value("TGSKK_CANDIDATE_SELECT"), i64::from(SELECT));
         assert_eq!(header_value("TGSKK_CANDIDATE_SESSION"), i64::from(SESSION));
+    }
+
+    #[test]
+    fn snapshot_flags_match_the_header() {
+        use tgskk_frontend::broker_protocol::flag;
+        for (name, bit) in [
+            ("TGSKK_BROKER_FLAG_CONSUMED", flag::CONSUMED),
+            ("TGSKK_BROKER_FLAG_MODE_CHANGED", flag::MODE_CHANGED),
+            ("TGSKK_BROKER_FLAG_SELECTING", flag::SELECTING),
+            ("TGSKK_BROKER_FLAG_ZENZ_APPLIED", flag::ZENZ_APPLIED),
+            ("TGSKK_BROKER_FLAG_LOOKUP_PENDING", flag::LOOKUP_PENDING),
+            ("TGSKK_BROKER_FLAG_RELOAD_DEFERRED", flag::RELOAD_DEFERRED),
+        ] {
+            assert_eq!(
+                header_value_in("tgskk-broker-protocol.h", name),
+                i64::from(bit),
+                "{name}"
+            );
+        }
     }
 
     #[test]

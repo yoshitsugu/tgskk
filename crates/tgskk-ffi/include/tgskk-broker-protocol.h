@@ -12,6 +12,17 @@ typedef struct {
   size_t size;
 } TgskkBrokerBytes;
 
+/* Bits of TgskkBrokerSnapshot.flags; tgskk-frontend's broker protocol defines
+ * the same values. */
+enum TgskkBrokerSnapshotFlag {
+  TGSKK_BROKER_FLAG_CONSUMED = 1,
+  TGSKK_BROKER_FLAG_MODE_CHANGED = 2,
+  TGSKK_BROKER_FLAG_SELECTING = 4,
+  TGSKK_BROKER_FLAG_ZENZ_APPLIED = 8,
+  TGSKK_BROKER_FLAG_LOOKUP_PENDING = 16,
+  TGSKK_BROKER_FLAG_RELOAD_DEFERRED = 32
+};
+
 typedef struct {
   uint64_t sequence, deadline, fingerprint, generation;
   uint32_t op, argument, modifiers, permissions;
@@ -24,7 +35,8 @@ typedef struct {
 
 typedef struct {
   uint64_t sequence, epoch, generation, processed_keys;
-  uint32_t failed, flags, selected, count, start, mode, ai, persistence;
+  uint32_t failed, flags /* enum TgskkBrokerSnapshotFlag */, selected, count,
+      start, mode, ai, persistence;
   TgskkBrokerBytes committed, preedit, label, error;
   uint8_t eligibility[32];
   const TgskkBrokerCandidate *candidates;

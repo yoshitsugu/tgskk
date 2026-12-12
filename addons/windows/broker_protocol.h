@@ -9,7 +9,6 @@
 
 namespace tgskk::windows {
 inline constexpr uint64_t keyBudget = 50, helloBudget = 3000;
-inline constexpr uint32_t reloadDeferred = 32;
 enum class Op : uint32_t {
   Hello,
   Key,
