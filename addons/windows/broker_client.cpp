@@ -201,23 +201,19 @@ std::shared_ptr<Connecting> connectAsync(const Config &config, HMODULE module,
 Input::Input(const Config &settings, HMODULE dll, std::atomic<long> *counter)
     : config(settings), localDictionary(settings.dictionary),
       localEncoding(settings.encoding), module(dll), objects(counter) {
-  char *error = nullptr;
+  tgskk::ffi::Error error;
   runtime.reset(tgskk_runtime_new(utf8(config.dictionary).c_str(),
-                                  config.encoding.c_str(), nullptr, &error));
+                                  config.encoding.c_str(), nullptr,
+                                  error.out()));
   if (!runtime) {
-    diagnostic = error ? error : "Cannot open fallback dictionary";
-    tgskk_string_free(error);
+    diagnostic = error.text("Cannot open fallback dictionary");
     throw std::runtime_error(diagnostic);
   }
-  tgskk_string_free(error);
-  error = nullptr;
-  local.reset(tgskk_session_new(runtime.get(), &error));
+  local.reset(tgskk_session_new(runtime.get(), error.out()));
   if (!local) {
-    diagnostic = error ? error : "Cannot create fallback input";
-    tgskk_string_free(error);
+    diagnostic = error.text("Cannot create fallback input");
     throw std::runtime_error(diagnostic);
   }
-  tgskk_string_free(error);
   startConnecting();
 }
 Input::~Input() {
@@ -331,22 +327,16 @@ void Input::updateFallback(uint8_t mode) {
       config.encoding != localEncoding) {
     auto nextDictionary = config.dictionary;
     auto nextEncoding = config.encoding;
-    char *error = nullptr;
-    std::unique_ptr<TgskkRuntime, decltype(&tgskk_runtime_free)> nextRuntime(
+    tgskk::ffi::Error error;
+    tgskk::ffi::RuntimePtr nextRuntime(
         tgskk_runtime_new(utf8(config.dictionary).c_str(),
-                          config.encoding.c_str(), nullptr, &error),
-        tgskk_runtime_free);
-    std::string message = error ? error : "Cannot reload fallback dictionary";
-    tgskk_string_free(error);
+                          config.encoding.c_str(), nullptr, error.out()));
     if (!nextRuntime)
-      throw std::runtime_error(message);
-    error = nullptr;
-    std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)> nextInput(
-        tgskk_session_new(nextRuntime.get(), &error), tgskk_session_free);
-    message = error ? error : "Cannot reload fallback session";
-    tgskk_string_free(error);
+      throw std::runtime_error(error.text("Cannot reload fallback dictionary"));
+    tgskk::ffi::SessionPtr nextInput(
+        tgskk_session_new(nextRuntime.get(), error.out()));
     if (!nextInput || !tgskk_session_set_mode(nextInput.get(), mode))
-      throw std::runtime_error(message);
+      throw std::runtime_error(error.text("Cannot reload fallback session"));
     local = std::move(nextInput);
     runtime = std::move(nextRuntime);
     localDictionary = std::move(nextDictionary);

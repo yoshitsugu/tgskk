@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #pragma once
+#include "../common/ffi.h"
 #include "broker_protocol.h"
 #include "tgskk-broker-client.h"
 #include <atomic>
@@ -39,10 +40,8 @@ std::shared_ptr<Connecting> connectAsync(const Config &, HMODULE,
                                          std::atomic<long> *,
                                          bool refresh = false);
 class Input {
-  std::unique_ptr<TgskkRuntime, decltype(&tgskk_runtime_free)> runtime{
-      nullptr, tgskk_runtime_free};
-  std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)> local{
-      nullptr, tgskk_session_free};
+  tgskk::ffi::RuntimePtr runtime;
+  tgskk::ffi::SessionPtr local;
   std::unique_ptr<Connection> remote;
   std::shared_ptr<Connecting> connecting;
   Config config;

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include "tgskk.h"
 #include "../common/candidates.h"
+#include "../common/ffi.h"
 #include "paths.h"
 #include "tgskk-features.h"
 
@@ -105,16 +106,8 @@ FCITX_CONFIGURATION(
     Option<std::string> zenzModel{this, "ZenzModel", "Zenz v3 model path",
                                   TGSKK_ZENZ_MODEL};);
 
-using Zenz = std::unique_ptr<TgskkZenz, decltype(&tgskk_zenz_free)>;
-using Skkserv = std::unique_ptr<TgskkSkkserv, decltype(&tgskk_skkserv_free)>;
-using Runtime = std::unique_ptr<TgskkRuntime, decltype(&tgskk_runtime_free)>;
-using Session = std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)>;
-
-std::string takeError(char *message) {
-  std::string result = message ? message : "Unknown tgskk error";
-  tgskk_string_free(message);
-  return result;
-}
+namespace ffi = tgskk::ffi;
+constexpr const char *unknownError = "Unknown tgskk error";
 
 std::string modelPath(const std::string &configured) {
   if (configured != TGSKK_ZENZ_MODEL) {
@@ -129,7 +122,7 @@ std::string modelPath(const std::string &configured) {
 
 class TgskkState : public InputContextProperty {
 public:
-  Session session{nullptr, tgskk_session_free};
+  ffi::SessionPtr session;
   uint64_t generation = 0;
   // Saved from the last render so keyEvent can map a list cursor back to an
   // absolute candidate index; it is not recomputed there.
@@ -184,11 +177,14 @@ public:
     if (!state->session) {
       return;
     }
-    if (auto *message = tgskk_zenz_take_error(zenz_.get())) {
-      FCITX_ERROR() << "tgskk: " << takeError(message);
+    // Own each message before logging, since FCITX_ERROR skips its operands
+    // when error logging is off.
+    if (const ffi::StringPtr message{tgskk_zenz_take_error(zenz_.get())}) {
+      FCITX_ERROR() << "tgskk: " << message.get();
     }
-    if (auto *message = tgskk_skkserv_take_error(skkserv_.get())) {
-      FCITX_ERROR() << "tgskk: " << takeError(message);
+    if (const ffi::StringPtr message{
+            tgskk_skkserv_take_error(skkserv_.get())}) {
+      FCITX_ERROR() << "tgskk: " << message.get();
     }
     updateContext(ic);
     auto *session = state->session.get();
@@ -277,10 +273,10 @@ public:
   void initialize(InputContext *ic) {
     auto *state = ic->propertyFor(&factory_);
     if (!state->session && runtime_) {
-      char *error = nullptr;
-      state->session.reset(tgskk_session_new(runtime_.get(), &error));
+      ffi::Error error;
+      state->session.reset(tgskk_session_new(runtime_.get(), error.out()));
       if (!state->session) {
-        error_ = takeError(error);
+        error_ = error.text(unknownError);
       } else if (!tgskk_session_set_zenz(state->session.get(), zenz_.get())) {
         state->session.reset();
         error_ = "Could not attach Zenz worker";
@@ -329,9 +325,9 @@ public:
 
   bool saveRuntime() {
     if (runtime_) {
-      char *error = nullptr;
-      if (!tgskk_runtime_save(runtime_.get(), &error)) {
-        error_ = takeError(error);
+      ffi::Error error;
+      if (!tgskk_runtime_save(runtime_.get(), error.out())) {
+        error_ = error.text(unknownError);
         FCITX_ERROR() << "tgskk: " << error_;
         return false;
       }
@@ -431,19 +427,20 @@ private:
         *next.skkservPort != *config_.skkservPort ||
         *next.skkservEncoding != *config_.skkservEncoding ||
         *next.skkservTimeoutMs != *config_.skkservTimeoutMs;
-    Skkserv server(nullptr, tgskk_skkserv_free);
+    ffi::SkkservPtr server;
     if (replaceServer && *next.skkservMode != "Disabled") {
-      char *error = nullptr;
+      ffi::Error error;
       if (*next.skkservMode == "Google") {
-        server.reset(tgskk_skkserv_google_new(TGSKK_GOOGLE_SKKSERV,
-                                              *next.skkservTimeoutMs, &error));
+        server.reset(tgskk_skkserv_google_new(
+            TGSKK_GOOGLE_SKKSERV, *next.skkservTimeoutMs, error.out()));
       } else if (*next.skkservMode == "Custom") {
         server.reset(tgskk_skkserv_custom_new(
             next.skkservHost->c_str(), static_cast<uint16_t>(*next.skkservPort),
-            next.skkservEncoding->c_str(), *next.skkservTimeoutMs, &error));
+            next.skkservEncoding->c_str(), *next.skkservTimeoutMs,
+            error.out()));
       }
       if (!server) {
-        error_ = error ? takeError(error) : "Invalid SKK server mode";
+        error_ = error.text("Invalid SKK server mode");
         FCITX_ERROR() << "tgskk: " << error_;
         return;
       }
@@ -451,7 +448,7 @@ private:
     const bool replaceDictionary = !runtime_ ||
                                    *next.dictionary != *config_.dictionary ||
                                    *next.encoding != *config_.encoding;
-    Runtime replacement(nullptr, tgskk_runtime_free);
+    ffi::RuntimePtr replacement;
     if (replaceDictionary) {
       if (!saveRuntime()) {
         return;
@@ -459,15 +456,15 @@ private:
       auto userPath = tgskk::userDataDirectory() / "tgskk/SKK-JISYO.user";
       std::error_code ec;
       std::filesystem::create_directories(userPath.parent_path(), ec);
-      char *error = nullptr;
       if (ec) {
         error_ = ec.message();
       } else {
+        ffi::Error error;
         replacement.reset(tgskk_runtime_new(next.dictionary->c_str(),
                                             next.encoding->c_str(),
-                                            userPath.c_str(), &error));
+                                            userPath.c_str(), error.out()));
         if (!replacement) {
-          error_ = takeError(error);
+          error_ = error.text(unknownError);
         }
       }
       if (!replacement) {
@@ -501,11 +498,12 @@ private:
     if (replaceZenz) {
       zenz_.reset();
       if (*config_.zenzEnabled) {
-        char *error = nullptr;
+        ffi::Error error;
         const auto model = modelPath(*config_.zenzModel);
-        zenz_.reset(tgskk_zenz_new(TGSKK_ZENZ_WORKER, model.c_str(), &error));
+        zenz_.reset(
+            tgskk_zenz_new(TGSKK_ZENZ_WORKER, model.c_str(), error.out()));
         if (!zenz_) {
-          FCITX_ERROR() << "tgskk: " << takeError(error);
+          FCITX_ERROR() << "tgskk: " << error.text(unknownError);
         }
       }
       instance_->inputContextManager().foreach ([this](InputContext *ic) {
@@ -649,9 +647,9 @@ private:
 
   Instance *instance_;
   TgskkConfig config_;
-  Runtime runtime_{nullptr, tgskk_runtime_free};
-  Zenz zenz_{nullptr, tgskk_zenz_free};
-  Skkserv skkserv_{nullptr, tgskk_skkserv_free};
+  ffi::RuntimePtr runtime_;
+  ffi::ZenzPtr zenz_;
+  ffi::SkkservPtr skkserv_;
   bool configured_ = false;
   std::string error_;
   uint64_t generation_ = 0;

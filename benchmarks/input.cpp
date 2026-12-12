@@ -1,4 +1,5 @@
 #include "tgskk.h"
+#include "../addons/common/ffi.h"
 #include <algorithm>
 #include <cctype>
 #include <chrono>
@@ -11,7 +12,7 @@
 #include <vector>
 
 using Clock = std::chrono::steady_clock;
-using Session = std::unique_ptr<TgskkSession, decltype(&tgskk_session_free)>;
+namespace ffi = tgskk::ffi;
 
 static void require(bool valid, const char *message) {
   if (!valid)
@@ -78,38 +79,26 @@ static void run(TgskkSession *session, const Trace &trace, Samples *samples) {
 int main(int argc, char **argv) {
   try {
     require(argc == 5, "Usage: input DICTIONARY WORKER MODEL SERVER_PROBE");
-    char *error = nullptr;
-    std::unique_ptr<TgskkRuntime, decltype(&tgskk_runtime_free)> runtime(
-        tgskk_runtime_new(argv[1], "utf-8", nullptr, &error),
-        tgskk_runtime_free);
-    if (error) {
-      std::string message(error);
-      tgskk_string_free(error);
-      throw std::runtime_error(message);
-    }
-    require(runtime != nullptr, "Cannot open benchmark dictionary");
-    std::unique_ptr<TgskkZenz, decltype(&tgskk_zenz_free)> ai(
-        tgskk_zenz_new(argv[2], argv[3], &error), tgskk_zenz_free);
-    if (error) {
-      std::string message(error);
-      tgskk_string_free(error);
-      throw std::runtime_error(message);
-    }
-    require(ai != nullptr, "Cannot start AI worker");
+    ffi::Error error;
+    const ffi::RuntimePtr runtime(
+        tgskk_runtime_new(argv[1], "utf-8", nullptr, error.out()));
+    if (!runtime)
+      throw std::runtime_error(error.text("Cannot open benchmark dictionary"));
+    const ffi::ZenzPtr ai(tgskk_zenz_new(argv[2], argv[3], error.out()));
+    if (!ai)
+      throw std::runtime_error(error.text("Cannot start AI worker"));
     const auto deadline = Clock::now() + std::chrono::seconds(15);
     while (tgskk_zenz_status(ai.get()) == 0 && Clock::now() < deadline)
       std::this_thread::sleep_for(std::chrono::milliseconds(1));
     if (tgskk_zenz_status(ai.get()) != 1) {
-      char *detail = tgskk_zenz_take_error(ai.get());
-      std::string message = detail ? detail : "AI worker did not become ready";
-      tgskk_string_free(detail);
-      throw std::runtime_error(message);
+      const ffi::StringPtr detail{tgskk_zenz_take_error(ai.get())};
+      throw std::runtime_error(detail ? detail.get()
+                                      : "AI worker did not become ready");
     }
 
-    std::unique_ptr<TgskkSkkserv, decltype(&tgskk_skkserv_free)> server(
-        tgskk_skkserv_google_new(argv[4], 30, &error), tgskk_skkserv_free);
-    require(server != nullptr && error == nullptr,
-            "Cannot configure server probe");
+    const ffi::SkkservPtr server(
+        tgskk_skkserv_google_new(argv[4], 30, error.out()));
+    require(server != nullptr, "Cannot configure server probe");
 
     const Trace traces[] = {{"kana", "nihongonyuuryoku", 0},
                             {"conversion", "Kisha ", 4},
@@ -118,10 +107,9 @@ int main(int argc, char **argv) {
     bool first = true;
     for (bool assisted : {false, true}) {
       for (const auto &trace : traces) {
-        Session session(tgskk_session_new(runtime.get(), &error),
-                        tgskk_session_free);
-        require(session != nullptr && error == nullptr,
-                "Cannot create session");
+        const ffi::SessionPtr session(
+            tgskk_session_new(runtime.get(), error.out()));
+        require(session != nullptr, "Cannot create session");
         require(tgskk_session_set_skkserv(session.get(), server.get()),
                 "Cannot enable SKK server");
         if (assisted)
@@ -156,12 +144,8 @@ int main(int argc, char **argv) {
     std::cout << "}\n";
     require(tgskk_zenz_status(ai.get()) == 1,
             "AI became unavailable during input");
-    char *detail = tgskk_zenz_take_error(ai.get());
-    if (detail) {
-      std::string message(detail);
-      tgskk_string_free(detail);
-      throw std::runtime_error(message);
-    }
+    if (const ffi::StringPtr detail{tgskk_zenz_take_error(ai.get())})
+      throw std::runtime_error(detail.get());
     return 0;
   } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

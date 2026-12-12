@@ -10,42 +10,42 @@
 
 namespace tgskk_ibus {
 std::unique_ptr<Resources> resources;
-static std::string errorMessage(char *error) {
-  std::string message = error ? error : "tgskk operation failed";
-  tgskk_string_free(error);
-  return message;
-}
+namespace ffi = tgskk::ffi;
+constexpr const char *failedOperation = "tgskk operation failed";
 Resources::Resources(Config value) : config(std::move(value)) {
   std::filesystem::create_directories(
       std::filesystem::path(config.userDictionary).parent_path());
-  char *error = nullptr;
-  runtime =
-      tgskk_runtime_new(config.dictionary.c_str(), config.encoding.c_str(),
-                        config.userDictionary.c_str(), &error);
+  ffi::Error error;
+  runtime.reset(tgskk_runtime_new(config.dictionary.c_str(),
+                                  config.encoding.c_str(),
+                                  config.userDictionary.c_str(), error.out()));
   if (!runtime) {
-    throw std::runtime_error(errorMessage(error));
+    throw std::runtime_error(error.text(failedOperation));
   }
   if (config.ai) {
-    ai = tgskk_zenz_new(TGSKK_WORKER, config.model.c_str(), &error);
+    ai.reset(tgskk_zenz_new(TGSKK_WORKER, config.model.c_str(), error.out()));
     if (!ai) {
-      g_warning("%s", errorMessage(error).c_str());
+      g_warning("%s", error.text(failedOperation).c_str());
     }
   }
+  // A separate Error, so a Zenz message is never reported for the server.
+  ffi::Error serverError;
   if (config.server == "Google") {
-    server = tgskk_skkserv_google_new(TGSKK_GOOGLE, config.timeout, &error);
+    server.reset(tgskk_skkserv_google_new(TGSKK_GOOGLE, config.timeout,
+                                          serverError.out()));
   } else if (config.server == "Custom") {
-    server = tgskk_skkserv_custom_new(config.host.c_str(), config.port,
-                                      config.serverEncoding.c_str(),
-                                      config.timeout, &error);
+    server.reset(tgskk_skkserv_custom_new(config.host.c_str(), config.port,
+                                          config.serverEncoding.c_str(),
+                                          config.timeout, serverError.out()));
   }
   if (config.server != "Disabled" && !server) {
-    g_warning("%s", errorMessage(error).c_str());
+    g_warning("%s", serverError.text(failedOperation).c_str());
   }
 }
 void Resources::save() {
-  char *error = nullptr;
-  if (!tgskk_runtime_save(runtime, &error)) {
-    g_warning("%s", errorMessage(error).c_str());
+  ffi::Error error;
+  if (!tgskk_runtime_save(runtime.get(), error.out())) {
+    g_warning("%s", error.text(failedOperation).c_str());
   }
 }
 void Resources::scheduleSave() {
@@ -66,12 +66,9 @@ Resources::~Resources() {
     g_source_remove(saveTimer);
   }
   save();
-  tgskk_runtime_free(runtime);
-  tgskk_zenz_free(ai);
-  tgskk_skkserv_free(server);
 }
 struct State {
-  TgskkSession *session = nullptr;
+  ffi::SessionPtr session;
   bool focused = false, sensitive = false, selection = false;
   // The client's IBUS_CAP_SURROUNDING_TEXT from its last set_capabilities.
   // Kept across sessions so a rebuilt session starts with what the host
@@ -85,7 +82,6 @@ struct State {
     if (indicatorTimer) {
       g_source_remove(indicatorTimer);
     }
-    tgskk_session_free(session);
   }
 };
 struct TgskkEngine {
@@ -106,11 +102,10 @@ static void render(IBusEngine *engine, const TgskkView *view) {
     s.indicatorTimer = 0;
   }
   if (!view) {
-    g_warning("%s", tgskk_session_error(s.session));
+    g_warning("%s", tgskk_session_error(s.session.get()));
     // Forget before releasing the session so the AI context is disabled.
-    tgskk_session_forget_surrounding(s.session);
-    tgskk_session_free(s.session);
-    s.session = nullptr;
+    tgskk_session_forget_surrounding(s.session.get());
+    s.session.reset();
     ibus_engine_hide_preedit_text(engine);
     ibus_engine_hide_lookup_table(engine);
     ibus_engine_hide_auxiliary_text(engine);
@@ -119,7 +114,7 @@ static void render(IBusEngine *engine, const TgskkView *view) {
   }
   if (*view->committed) {
     // The session decides whether the field accepts context and truncates.
-    tgskk_session_commit_surrounding(s.session, view->committed);
+    tgskk_session_commit_surrounding(s.session.get(), view->committed);
     ibus_engine_commit_text(engine, ibus_text_new_from_string(view->committed));
     resources->scheduleSave();
   }
@@ -136,8 +131,9 @@ static void render(IBusEngine *engine, const TgskkView *view) {
                                         s.display.cursor, TRUE, FALSE);
     ibus_lookup_table_set_orientation(table, IBUS_ORIENTATION_VERTICAL);
     for (size_t i = s.display.offset; i < view->candidate_count; ++i) {
-      std::string candidate = tgskk_candidate_text(s.session, i);
-      if (const char *annotation = tgskk_candidate_annotation(s.session, i)) {
+      std::string candidate = tgskk_candidate_text(s.session.get(), i);
+      if (const char *annotation =
+              tgskk_candidate_annotation(s.session.get(), i)) {
         candidate += " " + std::string(annotation);
       }
       ibus_lookup_table_append_candidate(
@@ -190,14 +186,14 @@ static void reset(IBusEngine *engine) {
   // IBus deduplicates unchanged surrounding text across composition resets;
   // the session restores the host snapshot and forgets when not permitted.
   if (s.session) {
-    tgskk_session_reset_to_snapshot(s.session);
-    render(engine, tgskk_session_reset(s.session));
+    tgskk_session_reset_to_snapshot(s.session.get());
+    render(engine, tgskk_session_reset(s.session.get()));
   }
 }
 static void context(IBusEngine *engine) {
   auto &s = state(engine);
-  tgskk_session_set_permission(s.session, s.focused, s.sensitive, s.selection,
-                               resources->config.ai);
+  tgskk_session_set_permission(s.session.get(), s.focused, s.sensitive,
+                               s.selection, resources->config.ai);
 }
 // Applies a candidate move or selection and renders the result. Stay changes
 // nothing and keeps the current rendering.
@@ -209,27 +205,27 @@ static void apply(IBusEngine *engine, tgskk::CandidateMove move) {
   case tgskk::CandidateMoveKind::Session:
     return;
   case tgskk::CandidateMoveKind::Select:
-    v = tgskk_session_select(s.session, move.index);
+    v = tgskk_session_select(s.session.get(), move.index);
     break;
   case tgskk::CandidateMoveKind::Choose:
-    v = tgskk_session_choose(s.session, move.index);
+    v = tgskk_session_choose(s.session.get(), move.index);
     break;
   case tgskk::CandidateMoveKind::Register:
-    v = tgskk_session_choose(s.session, move.index);
+    v = tgskk_session_choose(s.session.get(), move.index);
     if (v)
-      v = tgskk_session_key(s.session, IBUS_KEY_space, 0, 0);
+      v = tgskk_session_key(s.session.get(), IBUS_KEY_space, 0, 0);
     break;
   case tgskk::CandidateMoveKind::ReturnToReading:
-    v = tgskk_session_choose(s.session, move.index);
+    v = tgskk_session_choose(s.session.get(), move.index);
     if (v)
-      v = tgskk_session_key(s.session, IBUS_KEY_x, 0, 0);
+      v = tgskk_session_key(s.session.get(), IBUS_KEY_x, 0, 0);
     break;
   }
   render(engine, v);
 }
 static void page(IBusEngine *engine, bool forward) {
   auto &s = state(engine);
-  const auto *v = tgskk_session_view(s.session);
+  const auto *v = tgskk_session_view(s.session.get());
   if (!v || !v->selecting || !v->candidate_count) {
     return;
   }
@@ -242,22 +238,22 @@ static bool initialize(State &s) {
   if (s.session) {
     return true;
   }
-  char *error = nullptr;
-  s.session = tgskk_session_new(resources->runtime, &error);
+  ffi::Error error;
+  s.session.reset(tgskk_session_new(resources->runtime.get(), error.out()));
   if (!s.session) {
-    g_warning("%s", errorMessage(error).c_str());
+    g_warning("%s", error.text(failedOperation).c_str());
     return false;
   }
   // Sessions start without the surrounding-text capability so a host that
   // never reported it keeps AI off. The host's capability outlives the
   // session (render(nullptr) frees it, focusIn and key rebuild it), so a new
   // session inherits the last reported value before focusIn's context().
-  tgskk_session_set_capability(s.session, s.surroundingCapability ? 1 : 0);
-  if (!tgskk_session_set_zenz(s.session, resources->ai) ||
-      !tgskk_session_set_skkserv(s.session, resources->server)) {
-    g_warning("%s", tgskk_session_error(s.session));
-    tgskk_session_free(s.session);
-    s.session = nullptr;
+  tgskk_session_set_capability(s.session.get(),
+                               s.surroundingCapability ? 1 : 0);
+  if (!tgskk_session_set_zenz(s.session.get(), resources->ai.get()) ||
+      !tgskk_session_set_skkserv(s.session.get(), resources->server.get())) {
+    g_warning("%s", tgskk_session_error(s.session.get()));
+    s.session.reset();
     return false;
   }
   return true;
@@ -290,14 +286,15 @@ static gboolean key(IBusEngine *engine, guint symbol, guint, guint modifiers) {
     return FALSE;
   }
   context(engine);
-  for (char *error : {tgskk_zenz_take_error(resources->ai),
-                      tgskk_skkserv_take_error(resources->server)}) {
-    if (error) {
-      g_warning("%s", error);
-      tgskk_string_free(error);
-    }
+  if (const ffi::StringPtr message{
+          tgskk_zenz_take_error(resources->ai.get())}) {
+    g_warning("%s", message.get());
   }
-  const auto *v = tgskk_session_view(s.session);
+  if (const ffi::StringPtr message{
+          tgskk_skkserv_take_error(resources->server.get())}) {
+    g_warning("%s", message.get());
+  }
+  const auto *v = tgskk_session_view(s.session.get());
   // IBus adds transport flags; only XKB modifier bits belong in the core.
   if (modifiers & IBUS_HYPER_MASK) {
     modifiers |= IBUS_MOD3_MASK;
@@ -313,14 +310,14 @@ static gboolean key(IBusEngine *engine, guint symbol, guint, guint modifiers) {
       return TRUE;
     }
   }
-  v = tgskk_session_key(s.session, symbol, modifiers, 0);
+  v = tgskk_session_key(s.session.get(), symbol, modifiers, 0);
   const bool consumed = !v || v->consumed;
   render(engine, v);
   if (consumed && symbol == IBUS_KEY_X) {
     resources->scheduleSave();
   }
   if (!consumed) {
-    tgskk_session_forget_surrounding(s.session);
+    tgskk_session_forget_surrounding(s.session.get());
   }
   return consumed;
 }
@@ -333,7 +330,7 @@ static void focusIn(IBusEngine *engine) {
   s.selection = false;
   context(engine);
   auto *properties = ibus_prop_list_new();
-  const auto *view = tgskk_session_view(s.session);
+  const auto *view = tgskk_session_view(s.session.get());
   ibus_prop_list_append(
       properties, ibus_property_new(
                       "mode", PROP_TYPE_NORMAL,
@@ -354,7 +351,7 @@ static void surrounding(IBusEngine *engine, IBusText *text, guint cursor,
   auto &s = state(engine);
   const auto count = g_utf8_strlen(text->text, -1);
   if (cursor > count || anchor > count) {
-    tgskk_session_forget_surrounding(s.session);
+    tgskk_session_forget_surrounding(s.session.get());
     s.selection = true;
     context(engine);
     return;
@@ -362,13 +359,14 @@ static void surrounding(IBusEngine *engine, IBusText *text, guint cursor,
   s.selection = cursor != anchor;
   if (s.sensitive || !s.focused || s.selection) {
     // The text cannot be used here, so nothing is observed.
-    tgskk_session_forget_surrounding(s.session);
+    tgskk_session_forget_surrounding(s.session.get());
   } else {
     const auto *caret = g_utf8_offset_to_pointer(text->text, cursor);
     const auto caretOffset = static_cast<size_t>(caret - text->text);
     // The session decides whether this snapshot replaces a newer local commit.
     tgskk_session_observe_surrounding(
-        s.session, std::string(text->text, caretOffset).c_str(), caret, 1);
+        s.session.get(), std::string(text->text, caretOffset).c_str(), caret,
+        1);
   }
   context(engine);
 }
@@ -384,7 +382,7 @@ static void content(IBusEngine *engine, guint purpose, guint hints) {
     reset(engine);
   }
   if (wasSensitive != s.sensitive) {
-    tgskk_session_forget_surrounding(s.session);
+    tgskk_session_forget_surrounding(s.session.get());
   }
   context(engine);
 }
@@ -394,7 +392,7 @@ static void clicked(IBusEngine *engine, guint index, guint button, guint) {
     return;
   }
   context(engine);
-  const auto *v = tgskk_session_view(s.session);
+  const auto *v = tgskk_session_view(s.session.get());
   if (!v || !v->selecting || index >= tgskk::candidatePageSize) {
     return;
   }
@@ -433,9 +431,9 @@ static void tgskk_engine_class_init(TgskkEngineClass *klass) {
     // by the permission update that follows.
     const bool surrounding = caps & IBUS_CAP_SURROUNDING_TEXT;
     state(e).surroundingCapability = surrounding;
-    tgskk_session_set_capability(state(e).session, surrounding);
+    tgskk_session_set_capability(state(e).session.get(), surrounding);
     if (!surrounding) {
-      tgskk_session_forget_surrounding(state(e).session);
+      tgskk_session_forget_surrounding(state(e).session.get());
       state(e).selection = false;
       context(e);
     }

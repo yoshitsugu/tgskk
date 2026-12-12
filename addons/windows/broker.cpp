@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+#include "../common/ffi.h"
 #include "broker_queue.h"
 #include "broker_rendezvous.h"
 #include "tgskk-broker-core.h"
@@ -167,18 +168,15 @@ DictionaryPtr openDictionary(Config config, Handle &lock) {
       lock = Handle();
   }
   user = Handle();
-  char *error = nullptr;
+  tgskk::ffi::Error error;
   const auto dictionary = utf8(config.dictionary),
              userDictionary = utf8(config.userDictionary);
   DictionaryPtr store(tgskk_broker_dictionaries_new(
                           dictionary.c_str(), config.encoding.c_str(),
-                          lock ? userDictionary.c_str() : nullptr, &error),
+                          lock ? userDictionary.c_str() : nullptr, error.out()),
                       tgskk_broker_dictionaries_free);
-  const std::unique_ptr<char, decltype(&tgskk_string_free)> diagnostic(
-      error, tgskk_string_free);
   if (!store)
-    throw std::runtime_error(
-        diagnostic ? diagnostic.get() : "Cannot initialize broker dictionary");
+    throw std::runtime_error(error.text("Cannot initialize broker dictionary"));
   if (!lock && std::filesystem::exists(config.userDictionary))
     tgskk_broker_dictionaries_readonly(store.get(), userDictionary.c_str());
   return store;
@@ -284,20 +282,17 @@ class BrokerHost {
       } else {
         token = existing->token;
       }
-      char *error = nullptr;
+      tgskk::ffi::Error error;
       const auto base = alternate ? utf8(config.dictionary) : std::string{};
       std::unique_ptr<TgskkBrokerPreparedEngine,
                       decltype(&tgskk_broker_core_free_engine)>
           engine(tgskk_broker_core_prepare_engine(
                      core.get(), fingerprint, config.inlineCandidates, token,
                      alternate ? base.c_str() : nullptr,
-                     config.encoding.c_str(), &error),
+                     config.encoding.c_str(), error.out()),
                  tgskk_broker_core_free_engine);
-      const std::unique_ptr<char, decltype(&tgskk_string_free)> diagnostic(
-          error, tgskk_string_free);
       if (!engine)
-        throw std::runtime_error(diagnostic ? diagnostic.get()
-                                            : "Cannot reload dictionary");
+        throw std::runtime_error(error.text("Cannot reload dictionary"));
       const auto key = serviceKey(config);
       ServicePtr services(nullptr, tgskk_broker_services_free);
       if (!tgskk_broker_core_has_services(core.get(), brokerBytes(key)))
@@ -345,13 +340,11 @@ public:
           throw std::runtime_error("Invalid hello");
         settings(q.fingerprint);
         const auto entry = clients.emplace(id, job.client).first;
-        char *error = nullptr;
-        if (!tgskk_broker_core_connect(core.get(), id, q.fingerprint, &error)) {
+        tgskk::ffi::Error error;
+        if (!tgskk_broker_core_connect(core.get(), id, q.fingerprint,
+                                       error.out())) {
           clients.erase(entry);
-          const std::unique_ptr<char, decltype(&tgskk_string_free)> diagnostic(
-              error, tgskk_string_free);
-          throw std::runtime_error(diagnostic ? diagnostic.get()
-                                              : "Cannot create broker session");
+          throw std::runtime_error(error.text("Cannot create broker session"));
         }
       }
       TgskkBrokerKeyResult key{};
