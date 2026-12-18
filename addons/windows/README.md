@@ -32,8 +32,9 @@ new mode in a popup near the caret.
 Unavailable optional InputScope metadata permits local dictionary input and local AI.
 Password/PIN/private scopes, malformed descriptors and operational query
 failures disable input.
-AI requires a collapsed selection; network access additionally requires a known
-non-private scope by default. `SkkservWithoutInputScope=true` opts into server
+AI requires a collapsed selection; sending a reading to an SKK server
+additionally requires a known non-private scope by default. In Google mode the
+helper starts with the broker and connects to Google without sending a reading. `SkkservWithoutInputScope=true` opts into server
 lookups when optional scope metadata is unavailable (including `E_FAIL`). This
 does not override password/PIN/private scopes, malformed descriptors, operational
 failures, or explicit unknown scope values. The settings window exposes the same

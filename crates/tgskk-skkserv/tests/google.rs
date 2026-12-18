@@ -421,10 +421,37 @@ fn dropping_last_worker_reaps_idle_helper_promptly() {
 }
 
 #[test]
+fn dropping_worker_reaps_helper_started_before_any_lookup() {
+    let dir = TestDir::new("drop-unused");
+    let log = dir.path().join("helper.log");
+    let script = write_script(dir.path(), "helper.py", &log, SUCCESS);
+    let worker = worker_for(&script);
+    wait_for(
+        || !start_pids(&log).is_empty(),
+        Duration::from_secs(2),
+        "helper start before the first lookup",
+    );
+    let pid = start_pids(&log)[0];
+
+    drop(worker);
+    wait_for(
+        || !process_alive(pid),
+        Duration::from_secs(2),
+        "unused helper reap after drop",
+    );
+}
+
+#[test]
 fn google_startup_failure_reports_static_diagnostic() {
     let dir = TestDir::new("startup");
     let missing = dir.path().join("missing-helper");
     let worker = Worker::start(Config::google(missing.clone()).expect("config")).expect("worker");
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        worker.take_error(),
+        None,
+        "the early start reported its failure"
+    );
 
     match worker.lookup("ひみつ", Duration::from_secs(1)) {
         Err(LookupError::Unavailable) => {}

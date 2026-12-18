@@ -40,7 +40,7 @@ GNOME Waylandの実アプリでの表示は未検証です。
 `Google`で取得するのは、ひらがなと長音符などからなる読みの候補です。
 外部取得を使わない場合は`SkkservMode=Disabled`にします。
 
-`Google`ではIMEの起動時と設定の変更時に、読みを含まない接続をGoogleへ先に開きます。
+`Google`ではIMEの起動時とSKK serverの設定を変えたときに、読みを含まない接続をGoogleへ先に開きます。
 最初の候補取得で接続を待たないためです。
 辞書に候補がある通常の変換と、読みを入力している間には、読みを送信しません。
 候補取得が既定の300msに間に合わなければ、通常の辞書登録へ進みます。
@@ -61,7 +61,7 @@ SkkservEncoding=utf-8
 SkkservTimeoutMs=300
 ```
 
-Google用helperはIMEの起動時と設定の変更時に起動し、その後は再利用します。
+Google用helperはIMEの起動時とSKK serverの設定を変えたときに起動し、その後は再利用します。
 ポートの確保や別途のdaemon起動は不要で、helperとの通信にはUTF-8を使います。
 文脈補助を無効にしてもSKK serverは使えます。
 password、sensitive、disable属性、選択範囲がある入力欄と、フォーカスのない入力欄では、cacheを含めて外部候補を使いません。
