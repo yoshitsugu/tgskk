@@ -16,9 +16,9 @@ use crate::command_handler::Instruction;
 use crate::config::CskkConfig;
 use crate::cskkstate::{CskkState, CskkStateInfo};
 use crate::dictionary::{
-    confirm_candidate, get_all_candidates, numeric_entry_count, numeric_string_count,
-    purge_candidate, replace_numeric_string, to_composite_to_numeric_dict_key, CskkDictionary,
-    CskkDictionaryType, Dictionary,
+    confirm_candidate, get_all_candidates, get_leading_candidates, numeric_entry_count,
+    numeric_string_count, purge_candidate, replace_numeric_string,
+    to_composite_to_numeric_dict_key, CskkDictionary, CskkDictionaryType, Dictionary,
 };
 use crate::dictionary::{get_all_complete, Candidate};
 use crate::error::CskkError;
@@ -56,6 +56,10 @@ mod testhelper;
 
 // 実用上5でも問題なかった。安全率2で。
 const REGISTER_MODE_STACK_MAX: usize = 10;
+// Previews up to this many candidates stop reading a dictionary entry early.
+// The duplicate check and the protection lookups are linear per candidate, so
+// this caps them well above the 8 that tgskk asks for. Not a measured value.
+const PREVIEW_LEADING_LIMIT: usize = 64;
 
 ///
 /// CSKK のメインの構造体。このcontextをに対しキー入力を行って変換された状態を得る。
@@ -400,6 +404,14 @@ impl CskkContext {
                     key.get_okuri().clone(),
                 );
             }
+        }
+        if limit <= PREVIEW_LEADING_LIMIT {
+            let candidates = get_leading_candidates(&self.dictionaries, &key, limit);
+            return Some(conversion::ConversionRequest::new_leading(
+                &key,
+                &candidates,
+                &self.dictionaries,
+            ));
         }
         let candidates = get_all_candidates(&self.dictionaries, &key);
         Some(conversion::ConversionRequest::new_limited(

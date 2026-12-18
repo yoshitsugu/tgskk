@@ -23,6 +23,7 @@ use log::*;
 use regex::Regex;
 use static_dict::StaticFileDict;
 use std::collections::BTreeSet;
+use std::ops::ControlFlow;
 use std::sync::{Arc, Mutex};
 use user_dictionary::UserDictionary;
 pub use user_dictionary::{DictionarySaveSeed, DictionaryUpdates, DictionaryWriter, SaveVersion};
@@ -196,7 +197,7 @@ pub(crate) fn purge_candidate(
     }
 }
 
-/// 現在ueno/libskk同様にDedupはkouho_textのみ。
+/// 重複は表記と注釈の組で除き、最初の出現を残す。
 pub(crate) fn get_all_candidates(
     dictionaries: &[Arc<CskkDictionary>],
     composite_key: &CompositeKey,
@@ -286,25 +287,90 @@ fn get_all_candidates_inner(
         let replaced_key;
         (replaced_key, matched_numbers) = to_composite_to_numeric_dict_key(composite_key);
         if replaced_key != *composite_key {
-            let numeric_replace_match_candidates =
-                get_candidates_in_order(dictionaries, &replaced_key);
-            let numeric_replace_match_candidates =
-                dedup_candidates(numeric_replace_match_candidates);
-            let mut numeric_replace_match_candidates: Vec<Candidate> =
-                numeric_replace_match_candidates
-                    .into_iter()
-                    .map(|dictionary_candidate| {
-                        Candidate::from_dictionary_candidate(&replaced_key, &dictionary_candidate)
-                    })
-                    .flat_map(|candidate| {
-                        replace_numeric_match(&candidate, &matched_numbers, dictionaries)
-                    })
-                    .collect();
-            all_candidates.append(&mut numeric_replace_match_candidates);
+            all_candidates.extend(get_numeric_candidates(
+                dictionaries,
+                &replaced_key,
+                &matched_numbers,
+            ));
         }
     }
 
     all_candidates
+}
+
+fn get_numeric_candidates(
+    dictionaries: &[Arc<CskkDictionary>],
+    replaced_key: &CompositeKey,
+    matched_numbers: &[String],
+) -> Vec<Candidate> {
+    dedup_candidates(get_candidates_in_order(dictionaries, replaced_key))
+        .into_iter()
+        .map(|dictionary_candidate| {
+            Candidate::from_dictionary_candidate(replaced_key, &dictionary_candidate)
+        })
+        .flat_map(|candidate| replace_numeric_match(&candidate, matched_numbers, dictionaries))
+        .collect()
+}
+
+///
+/// get_all_candidatesの先頭limit件と同じ候補を、候補の多い見出しでも全候補を複製せずに返す。
+/// 重複の判定は候補数×limitの比較になるため、小さいlimit向け。
+///
+pub(crate) fn get_leading_candidates(
+    dictionaries: &[Arc<CskkDictionary>],
+    composite_key: &CompositeKey,
+    limit: usize,
+) -> Vec<Candidate> {
+    // dedup_candidatesと同じく、表記と注釈が同じ候補は最初の1件だけを残す。
+    if limit == 0 {
+        return Vec::new();
+    }
+    let mut leading: Vec<DictionaryCandidate> = Vec::new();
+    visit_candidates_in_order(dictionaries, composite_key, |candidate| {
+        if !leading.contains(candidate) {
+            leading.push(candidate.clone());
+            if leading.len() == limit {
+                return ControlFlow::Break(());
+            }
+        }
+        ControlFlow::Continue(())
+    });
+    let mut result: Vec<Candidate> = leading
+        .iter()
+        .map(|candidate| Candidate::from_dictionary_candidate(composite_key, candidate))
+        .collect();
+    if result.len() < limit {
+        let (replaced_key, matched_numbers) = to_composite_to_numeric_dict_key(composite_key);
+        if replaced_key != *composite_key {
+            result.extend(get_numeric_candidates(
+                dictionaries,
+                &replaced_key,
+                &matched_numbers,
+            ));
+            result.truncate(limit);
+        }
+    }
+    result
+}
+
+///
+/// get_all_candidatesが数値変換を除いた部分で、指定の表記を返すかどうか。
+///
+pub(crate) fn has_exact_candidate(
+    dictionaries: &[Arc<CskkDictionary>],
+    composite_key: &CompositeKey,
+    kouho_text: &str,
+) -> bool {
+    let mut found = false;
+    visit_candidates_in_order(dictionaries, composite_key, |candidate| {
+        found = candidate.kouho_text == kouho_text;
+        if found {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    });
+    found
 }
 
 ///
@@ -352,7 +418,20 @@ fn get_candidates_in_order(
     composite_key: &CompositeKey,
 ) -> Vec<DictionaryCandidate> {
     let mut result = Vec::new();
+    visit_candidates_in_order(dictionaries, composite_key, |candidate| {
+        result.push(candidate.clone());
+        ControlFlow::Continue(())
+    });
+    result
+}
 
+/// get_candidates_in_orderと同じ順序で、複製せずに候補を渡す。Breakで打ち切る。
+/// visitは辞書のlockを持ったまま呼ばれるので、中で辞書を引かないこと。
+fn visit_candidates_in_order(
+    dictionaries: &[Arc<CskkDictionary>],
+    composite_key: &CompositeKey,
+    mut visit: impl FnMut(&DictionaryCandidate) -> ControlFlow<()>,
+) {
     for cskkdict in dictionaries.iter() {
         let lock = cskkdict.mutex.lock().unwrap();
         if let Some(dict_entry) = match &*lock {
@@ -365,18 +444,18 @@ fn get_candidates_in_order(
             } else {
                 None
             };
-            if let Some(candidates) = strict_okuri_cands {
-                result.extend(candidates.to_owned());
-            }
-
             let non_strict_okuri_cands = dict_entry.get_candidates(&None);
-            if let Some(candidates) = non_strict_okuri_cands {
-                result.extend(candidates.to_owned());
+            for candidate in strict_okuri_cands
+                .into_iter()
+                .chain(non_strict_okuri_cands)
+                .flatten()
+            {
+                if visit(candidate).is_break() {
+                    return;
+                }
             }
         }
     }
-
-    result
 }
 
 lazy_static! {
