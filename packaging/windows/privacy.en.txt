@@ -2,6 +2,7 @@
 
 When Google lookup is enabled and the local dictionary has no candidates, tgskk sends the reading being converted (such as hiragana) to Google's transliteration service over HTTPS.
 tgskk displays the results in its candidate list.
+To make the first lookup faster, when Google lookup is enabled tgskk also connects to Google's transliteration service when it starts and when settings change. This connection sends no readings.
 See the Google Privacy Policy (https://policies.google.com/privacy) for how Google handles that data.
 
 To opt out at installation, clear "Use Google to look up readings" on the Select Additional Tasks page.

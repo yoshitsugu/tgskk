@@ -3,9 +3,9 @@
 //! A `Worker` validates and queues readings from caller threads, then performs
 //! DNS resolution and the blocking lookup on a single background thread. The
 //! TCP backend opens one connection per request; the managed Google backend
-//! lazily owns one helper process. Callers only ever wait for a bounded budget;
-//! network work never runs on the calling thread. Dropping the last `Worker`
-//! stops the background thread without joining it.
+//! owns one helper process, started when the worker starts. Callers only ever
+//! wait for a bounded budget; network work never runs on the calling thread.
+//! Dropping the last `Worker` stops the background thread without joining it.
 
 use std::collections::VecDeque;
 use std::error::Error as StdError;
@@ -248,8 +248,9 @@ impl Drop for Service {
 pub struct Worker(Arc<Service>);
 
 impl Worker {
-    /// Starts the single background thread. The thread stays idle until the
-    /// first lookup request; no DNS or connection is attempted here.
+    /// Starts the single background thread. The TCP backend stays idle until
+    /// the first lookup request. The Google backend starts its helper right
+    /// away so the helper can connect to Google before the first reading.
     pub fn start(config: Config) -> io::Result<Self> {
         let queue = Arc::new(Queue {
             state: Mutex::new(State {
@@ -455,9 +456,11 @@ impl Backend {
             Endpoint::Google { executable } => {
                 #[cfg(any(unix, windows))]
                 {
+                    // Best-effort start on the worker thread. A failure is not
+                    // reported here; the first lookup retries and reports it.
                     Self::Google {
                         executable: executable.clone(),
-                        helper: None,
+                        helper: GoogleHelper::start(executable).ok(),
                     }
                 }
                 #[cfg(not(any(unix, windows)))]
@@ -558,10 +561,11 @@ impl GoogleHelper {
     }
 }
 
-/// Lazy managed helper exchange. The child is owned by this worker thread and
-/// is dropped (killed and waited) on any failure, so the next lookup starts a
-/// fresh process. The helper exchange has its own 2 second bound inside the
-/// worker's overall 3 second deadline.
+/// Managed helper exchange. The child is owned by this worker thread and is
+/// dropped (killed and waited) on any failure, so the next lookup starts a
+/// fresh process. A helper that exited while idle is replaced before use.
+/// The helper exchange has its own 2 second bound inside the worker's overall
+/// 3 second deadline.
 #[cfg(any(unix, windows))]
 fn google_lookup(
     executable: &Path,
@@ -570,6 +574,12 @@ fn google_lookup(
     overall_deadline: Instant,
 ) -> Result<Vec<Candidate>, LookupFailure> {
     let deadline = overall_deadline.min(Instant::now() + HELPER_DEADLINE);
+    if helper
+        .as_mut()
+        .is_some_and(|process| !matches!(process.child.try_wait(), Ok(None)))
+    {
+        *helper = None;
+    }
     if helper.is_none() {
         match GoogleHelper::start(executable) {
             Ok(process) => *helper = Some(process),

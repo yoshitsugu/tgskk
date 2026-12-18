@@ -162,9 +162,10 @@ int8_t tgskk_session_set_permission(TgskkSession *session, uint8_t focused,
  */
 uint8_t tgskk_session_set_capability(TgskkSession *session, uint8_t available);
 
-/* SKK server workers start idle. Only conversions with no local candidates
- * may wait (0..1000 ms); DNS, network and helper IPC run on the worker thread.
- * Google uses a lazily spawned --stdio helper with UTF-8; custom servers use
+/* Custom SKK server workers start idle. The Google worker starts its --stdio
+ * helper (UTF-8) at once, and the helper connects to Google without sending a
+ * reading. Only conversions with no local candidates may wait (0..1000 ms);
+ * DNS, network and helper IPC run on the worker thread. Custom servers use
  * euc-jp or utf-8. Only the reading is transmitted, never text around the
  * caret. Sessions retain the worker after the handle is freed. NULL in
  * set_skkserv disables it without changing composition or the local AI

@@ -58,8 +58,21 @@ static HTTP_CLIENT: LazyLock<Result<reqwest::blocking::Client, reqwest::Error>> 
     LazyLock::new(|| {
         reqwest::blocking::Client::builder()
             .timeout(API_TIMEOUT)
+            // reqwest drops idle connections after 90 seconds by default, so a
+            // pause in typing would cost a fresh TLS handshake. Keep the warm
+            // connection until the server closes it.
+            .pool_idle_timeout(None)
             .build()
     });
+
+/// Opens the pooled connection before the first reading arrives. The HEAD
+/// request carries no reading and its result is ignored: a failure only means
+/// the first lookup connects as it did before.
+fn warm_api(endpoint: &str) {
+    if let Ok(client) = &*HTTP_CLIENT {
+        let _ = client.head(endpoint).send();
+    }
+}
 
 fn request_api(kana: &str, endpoint: &str) -> Result<String, SearchError> {
     let client = match &*HTTP_CLIENT {
@@ -373,6 +386,11 @@ fn main() {
     };
 
     if args.get_bool("--stdio") {
+        // The IME starts this helper ahead of the first lookup, so the TLS
+        // handshake can overlap with the user's first keystrokes.
+        let _ = thread::Builder::new()
+            .name("gskkserv-warm".into())
+            .spawn(|| warm_api(GOOGLE_IME_URL));
         let stdin = io::stdin();
         let stdout = io::stdout();
         let mut input = stdin.lock();
@@ -522,6 +540,48 @@ mod tests {
                 ));
             }
         }
+    }
+
+    #[test]
+    fn warm_up_sends_no_reading_and_leaves_a_reusable_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let server = thread::spawn(move || {
+            // Accept exactly one connection: the lookup only succeeds if it
+            // reuses the connection that the warm-up opened.
+            let (mut stream, _) = listener.accept().unwrap();
+            // Fail instead of hanging if the lookup opens a second connection.
+            stream
+                .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                .unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut request_lines = Vec::new();
+            for body in ["", "[]"] {
+                let mut line = String::new();
+                assert_ne!(reader.read_line(&mut line).unwrap(), 0, "connection closed");
+                request_lines.push(line.clone());
+                while line != "\r\n" {
+                    line.clear();
+                    assert_ne!(reader.read_line(&mut line).unwrap(), 0, "connection closed");
+                }
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+                stream.write_all(response.as_bytes()).unwrap();
+            }
+            request_lines
+        });
+        super::warm_api(&endpoint);
+        let result = super::request_api("かな", &endpoint);
+        let request_lines = server.join().unwrap();
+        assert_eq!(request_lines[0], "HEAD / HTTP/1.1\r\n");
+        assert!(
+            request_lines[1].starts_with("GET /?langpair="),
+            "{}",
+            request_lines[1]
+        );
+        assert_eq!(result.unwrap(), "[]");
     }
 
     #[test]

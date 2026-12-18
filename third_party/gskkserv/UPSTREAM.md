@@ -34,6 +34,10 @@
   candidates skipped), a 256 candidate / 64 KiB output cap, and canonical SKK
   `(concat "...\057...\073...")` escaping for literal `/` and `;` (backslash
   and double quote escaped inside the expression).
+- `--stdio` sends one HEAD request without a query to the Google CGI endpoint
+  from a background thread at startup, so DNS and TLS are done before the first
+  reading arrives. Its result is ignored. The pooled client keeps idle
+  connections until the server closes them instead of reqwest's 90 seconds.
 - Diagnostics no longer print search results, readings or URL query data.
 - Tests added for stdio framing, UTF-8/EUC-JP bytes, escaping, filtering,
   caps, multi-segment rejection, and local HTTP query/status/body limits.
