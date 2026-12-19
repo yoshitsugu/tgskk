@@ -146,7 +146,13 @@ def fixtures(directory):
     data = directory / 'data'
     shutil.copytree(ROOT / 'third_party/cskk/assets', data / 'libcskk')
     probe = directory / 'server-probe'
-    probe.write_text('#!/bin/sh\ntouch "$TGSKK_PERFORMANCE_SERVER_MARKER"\nexit 1\n', encoding='utf-8')
+    # The Google worker starts its helper before any lookup, so only a request
+    # byte on stdin counts as a server call.
+    probe.write_text('#!/bin/sh\n'
+                     'if [ -n "$(dd bs=1 count=1 2>/dev/null)" ]; then\n'
+                     '  touch "$TGSKK_PERFORMANCE_SERVER_MARKER"\n'
+                     'fi\n'
+                     'exit 1\n', encoding='utf-8')
     probe.chmod(0o700)
     env = {
         **os.environ,

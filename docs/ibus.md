@@ -71,6 +71,7 @@ SkkservTimeoutMs=300
 
 `SkkservMode=Disabled`で外部通信を無効にし、`Custom`で独自serverを指定できます。
 Googleにはローカル候補がない読みだけを送信し、周辺文脈は送りません。
+`Google`ではengineの起動時に、読みを含まない接続をGoogleへ先に開きます。
 `ZenzModel`でモデルの絶対パス、`UserDictionary`でユーザー辞書のパスを指定できます。
 既定のユーザー辞書は`~/.local/share/ibus/tgskk/SKK-JISYO.user`です。
 確定後の保存は入力処理とは別のタイマーで実行し、正常終了時にも保存します。

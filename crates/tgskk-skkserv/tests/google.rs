@@ -175,23 +175,22 @@ fn wait_error(worker: &Worker, timeout: Duration) -> String {
 }
 
 #[test]
-fn google_helper_is_lazy_reused_and_cached() {
-    let dir = TestDir::new("lazy");
+fn google_helper_starts_before_lookup_and_is_reused_and_cached() {
+    let dir = TestDir::new("eager");
     let log = dir.path().join("helper.log");
     let script = write_script(dir.path(), "helper.py", &log, SUCCESS);
     let worker = worker_for(&script);
-    assert!(!log.exists(), "helper started before the first lookup");
+    wait_for(
+        || !start_pids(&log).is_empty(),
+        Duration::from_secs(2),
+        "helper start before the first lookup",
+    );
+    assert!(requests(&log).is_empty(), "start sent a reading");
 
     let first = worker
         .lookup("さき", Duration::from_secs(1))
         .expect("first lookup");
     assert_eq!(first, vec![candidate("先")]);
-
-    wait_for(
-        || !start_pids(&log).is_empty(),
-        Duration::from_secs(1),
-        "helper start marker",
-    );
     let start = log_lines(&log)
         .into_iter()
         .find(|line| line.starts_with("start "))
@@ -207,6 +206,7 @@ fn google_helper_is_lazy_reused_and_cached() {
     let observed = requests(&log);
     assert_eq!(observed.len(), 2);
     assert_eq!(observed[0][1], observed[1][1], "helper process was reused");
+    assert_eq!(start_pids(&log).len(), 1, "lookup started another helper");
     assert_eq!(observed[0][2], "e38195e3818d");
     assert_eq!(observed[1][2], "e381aae3818b");
 
@@ -224,6 +224,47 @@ fn google_helper_is_lazy_reused_and_cached() {
         Duration::from_secs(2),
         "helper process reap",
     );
+}
+
+#[test]
+fn google_helper_that_exited_while_idle_is_replaced_before_lookup() {
+    let dir = TestDir::new("idle-exit");
+    let log = dir.path().join("helper.log");
+    let script = write_script(dir.path(), "helper.py", &log, SUCCESS);
+    let worker = worker_for(&script);
+    wait_for(
+        || !start_pids(&log).is_empty(),
+        Duration::from_secs(2),
+        "helper start before the first lookup",
+    );
+    let first = start_pids(&log)[0];
+    assert!(
+        Command::new("kill")
+            .arg("-9")
+            .arg(first.to_string())
+            .status()
+            .expect("kill helper")
+            .success()
+    );
+    // The worker has not reaped the child yet, so wait for the zombie state.
+    wait_for(
+        || {
+            Command::new("ps")
+                .args(["-o", "stat=", "-p", &first.to_string()])
+                .output()
+                .is_ok_and(|out| out.stdout.trim_ascii().starts_with(b"Z"))
+        },
+        Duration::from_secs(2),
+        "idle helper exit",
+    );
+
+    let candidates = worker
+        .lookup("さき", Duration::from_secs(1))
+        .expect("lookup after idle exit");
+    assert_eq!(candidates, vec![candidate("先")]);
+    let pids = start_pids(&log);
+    assert_eq!(pids.len(), 2, "{pids:?}");
+    assert_ne!(pids[0], pids[1]);
 }
 
 #[test]
@@ -380,10 +421,37 @@ fn dropping_last_worker_reaps_idle_helper_promptly() {
 }
 
 #[test]
+fn dropping_worker_reaps_helper_started_before_any_lookup() {
+    let dir = TestDir::new("drop-unused");
+    let log = dir.path().join("helper.log");
+    let script = write_script(dir.path(), "helper.py", &log, SUCCESS);
+    let worker = worker_for(&script);
+    wait_for(
+        || !start_pids(&log).is_empty(),
+        Duration::from_secs(2),
+        "helper start before the first lookup",
+    );
+    let pid = start_pids(&log)[0];
+
+    drop(worker);
+    wait_for(
+        || !process_alive(pid),
+        Duration::from_secs(2),
+        "unused helper reap after drop",
+    );
+}
+
+#[test]
 fn google_startup_failure_reports_static_diagnostic() {
     let dir = TestDir::new("startup");
     let missing = dir.path().join("missing-helper");
     let worker = Worker::start(Config::google(missing.clone()).expect("config")).expect("worker");
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(
+        worker.take_error(),
+        None,
+        "the early start reported its failure"
+    );
 
     match worker.lookup("ひみつ", Duration::from_secs(1)) {
         Err(LookupError::Unavailable) => {}
@@ -422,7 +490,7 @@ fn google_persistent_stream_rejects_trailing_bytes() {
 }
 
 #[test]
-fn google_rejects_invalid_reading_before_spawn() {
+fn google_rejects_invalid_reading() {
     let dir = TestDir::new("reading");
     let log = dir.path().join("helper.log");
     let script = write_script(dir.path(), "helper.py", &log, SUCCESS);
@@ -432,7 +500,6 @@ fn google_rejects_invalid_reading_before_spawn() {
         worker.lookup("か な", Duration::from_secs(1)).err(),
         Some(LookupError::InvalidReading(Error::InvalidReadingCharacter))
     );
-    assert!(!log.exists(), "invalid reading started the helper");
 }
 
 #[test]

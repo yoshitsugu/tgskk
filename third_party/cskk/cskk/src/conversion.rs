@@ -1,4 +1,6 @@
-use crate::dictionary::{candidate::Candidate, get_all_candidates, CompositeKey, CskkDictionary};
+use crate::dictionary::{
+    candidate::Candidate, get_all_candidates, has_exact_candidate, CompositeKey, CskkDictionary,
+};
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -125,18 +127,44 @@ impl ConversionRequest {
         limit: usize,
     ) -> Self {
         let candidates = &candidates[..candidates.len().min(limit)];
-        let readonly: Vec<_> = dictionaries
-            .iter()
-            .filter(|dictionary| dictionary.is_read_only())
-            .cloned()
-            .collect();
+        let readonly = read_only(dictionaries);
         let static_candidates = get_all_candidates(&readonly, key);
-        // Match Candidate::eq: annotations, rendered numbers and okuri do not
-        // distinguish a learned system entry from its dictionary identity.
-        let static_identities: HashSet<_> = static_candidates
+        let static_identities = identities(&static_candidates);
+        Self::with_protection(key, candidates, |candidate| {
+            !static_identities
+                .contains(&(candidate.midashi.as_str(), candidate.kouho_text.as_str()))
+        })
+    }
+
+    /// For the few leading candidates of a preview: looks each one up in the
+    /// read-only dictionaries instead of collecting all of their candidates.
+    /// Gives the same protected indices as `new_limited`.
+    pub(crate) fn new_leading(
+        key: &CompositeKey,
+        candidates: &[Candidate],
+        dictionaries: &[Arc<CskkDictionary>],
+    ) -> Self {
+        let exact_midashi = key.get_dict_key();
+        // Numeric candidates carry the replaced key, and #4 looks numbers up
+        // again in the read-only dictionaries, so the text alone does not
+        // decide their identity there. Use the full lookup for them.
+        if candidates
             .iter()
-            .map(|candidate| (candidate.midashi.as_str(), candidate.kouho_text.as_str()))
-            .collect();
+            .any(|candidate| candidate.midashi != exact_midashi)
+        {
+            return Self::new(key, candidates, dictionaries);
+        }
+        let readonly = read_only(dictionaries);
+        Self::with_protection(key, candidates, |candidate| {
+            !has_exact_candidate(&readonly, key, &candidate.kouho_text)
+        })
+    }
+
+    fn with_protection(
+        key: &CompositeKey,
+        candidates: &[Candidate],
+        is_protected: impl Fn(&Candidate) -> bool,
+    ) -> Self {
         Self {
             reading: key.get_to_composite().to_owned(),
             okuri: key.get_okuri().clone(),
@@ -150,14 +178,27 @@ impl ConversionRequest {
             protected_indices: candidates
                 .iter()
                 .enumerate()
-                .filter_map(|(index, candidate)| {
-                    (!static_identities
-                        .contains(&(candidate.midashi.as_str(), candidate.kouho_text.as_str())))
-                    .then_some(index)
-                })
+                .filter_map(|(index, candidate)| is_protected(candidate).then_some(index))
                 .collect(),
         }
     }
+}
+
+fn read_only(dictionaries: &[Arc<CskkDictionary>]) -> Vec<Arc<CskkDictionary>> {
+    dictionaries
+        .iter()
+        .filter(|dictionary| dictionary.is_read_only())
+        .cloned()
+        .collect()
+}
+
+// Match Candidate::eq: annotations, rendered numbers and okuri do not
+// distinguish a learned system entry from its dictionary identity.
+fn identities(candidates: &[Candidate]) -> HashSet<(&str, &str)> {
+    candidates
+        .iter()
+        .map(|candidate| (candidate.midashi.as_str(), candidate.kouho_text.as_str()))
+        .collect()
 }
 
 pub(crate) fn apply_response(
@@ -222,6 +263,76 @@ fn unsupported_literal(text: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::dictionary::get_leading_candidates;
+
+    fn write_dictionary(directory: &std::path::Path, name: &str, entries: &str) -> String {
+        let path = directory.join(name);
+        std::fs::write(
+            &path,
+            format!(";; okuri-ari entries.\n{entries};; okuri-nasi entries.\n"),
+        )
+        .unwrap();
+        path.to_str().unwrap().to_owned()
+    }
+
+    fn fields(candidate: &Candidate) -> impl std::fmt::Debug + PartialEq + '_ {
+        (
+            &candidate.midashi,
+            &candidate.strict_okuri,
+            candidate.okuri,
+            &candidate.kouho_text,
+            &candidate.annotation,
+            &candidate.output,
+        )
+    }
+
+    #[test]
+    fn leading_preview_matches_the_full_lookup_prefix() {
+        let directory = tempfile::tempdir().unwrap();
+        // The writable dictionary comes first, repeats system candidates and
+        // differs from them only by annotation in places.
+        let user = write_dictionary(
+            directory.path(),
+            "user",
+            "かk /欠/書/[く/描/]/\nかき /牡蠣/独自;mine/柿;fruit/牡蠣/\n1かい /独自1回/\n1 /壱/\n",
+        );
+        let system = write_dictionary(
+            directory.path(),
+            "system",
+            "かk /書/欠/[く/書/]/\nかき /柿;fruit/牡蠣/柿/花器/下記/夏期;season/\n#かい /#0回/#1回/#5回/#4回/\n",
+        );
+        // #4 looks the number up again; only the writable dictionary has it.
+        let second = write_dictionary(directory.path(), "second", "かき /垣/柿/\n1かい /一回/\n");
+        let dictionaries = vec![
+            Arc::new(CskkDictionary::new_user_dict(&user, "utf-8", false).unwrap()),
+            Arc::new(CskkDictionary::new_static_dict(&system, "utf-8", false).unwrap()),
+            Arc::new(CskkDictionary::new_static_dict(&second, "utf-8", false).unwrap()),
+        ];
+        for key in [
+            CompositeKey::new("かき", None),
+            CompositeKey::new("か", Some("く".to_owned())),
+            CompositeKey::new("1かい", None),
+            CompositeKey::new("ない", None),
+        ] {
+            let all = get_all_candidates(&dictionaries, &key);
+            for limit in 0..=all.len() + 1 {
+                let leading = get_leading_candidates(&dictionaries, &key, limit);
+                let expected = &all[..all.len().min(limit)];
+                assert_eq!(
+                    leading.iter().map(fields).collect::<Vec<_>>(),
+                    expected.iter().map(fields).collect::<Vec<_>>(),
+                    "{key:?} limit {limit}"
+                );
+                let fast = ConversionRequest::new_leading(&key, &leading, &dictionaries);
+                let full = ConversionRequest::new_limited(&key, &all, &dictionaries, limit);
+                assert_eq!(fast.candidates, full.candidates, "{key:?} limit {limit}");
+                assert_eq!(
+                    fast.protected_indices, full.protected_indices,
+                    "{key:?} limit {limit}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn identical_output_with_different_dictionary_identity_requires_explicit_learning() {

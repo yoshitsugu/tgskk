@@ -2,9 +2,9 @@
 //!
 //! The codec ([`encode_request`], [`decode_response`]) performs no I/O. The
 //! [`fetch`] client performs one bounded TCP exchange per call. [`Worker`] runs
-//! lookups on a single background thread with a bounded cache and can lazily
-//! own a managed Google helper subprocess; retries, logging and provider
-//! composition belong to the caller.
+//! lookups on a single background thread with a bounded cache and can own a
+//! managed Google helper subprocess started with the worker; retries, logging
+//! and provider composition belong to the caller.
 
 mod client;
 mod worker;

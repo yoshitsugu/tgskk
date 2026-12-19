@@ -9,13 +9,6 @@ int main(int argc, char **argv) {
     return 2;
   }
   ibus_init();
-  try {
-    tgskk_ibus::resources =
-        std::make_unique<tgskk_ibus::Resources>(tgskk_ibus::Config::load());
-  } catch (const std::exception &error) {
-    std::fprintf(stderr, "tgskk: %s\n", error.what());
-    return 1;
-  }
   auto *bus = ibus_bus_new();
   if (!ibus_bus_is_connected(bus)) {
     std::fprintf(stderr, "tgskk: IBus is not connected\n");
@@ -30,6 +23,18 @@ int main(int argc, char **argv) {
   if (ibus_bus_request_name(bus, "org.freedesktop.IBus.Tgskk",
                             IBUS_BUS_NAME_FLAG_DO_NOT_QUEUE) !=
       IBUS_BUS_REQUEST_NAME_REPLY_PRIMARY_OWNER) {
+    g_object_unref(factory);
+    g_object_unref(bus);
+    return 1;
+  }
+  // Resources start the SKK server worker, and the Google worker connects to
+  // Google at once. Only an engine that owns the IBus name creates them.
+  // Engines are created from the main loop, so none can arrive before this.
+  try {
+    tgskk_ibus::resources =
+        std::make_unique<tgskk_ibus::Resources>(tgskk_ibus::Config::load());
+  } catch (const std::exception &error) {
+    std::fprintf(stderr, "tgskk: %s\n", error.what());
     g_object_unref(factory);
     g_object_unref(bus);
     return 1;

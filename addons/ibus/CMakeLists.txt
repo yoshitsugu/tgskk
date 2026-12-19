@@ -55,6 +55,14 @@ if(BUILD_TESTING)
     $<TARGET_FILE:test-ibus-client> $<TARGET_FILE:ibus-engine-tgskk>
     "${CMAKE_CURRENT_BINARY_DIR}/tgskk.xml" "${TGSKK_ROOT}/examples/SKK-JISYO.demo.utf8")
   set_tests_properties(ibus-daemon-e2e PROPERTIES TIMEOUT 30)
+  # The engine with the Google helper replaced, to see when the helper starts.
+  add_executable(test-ibus-engine-google main.cpp tests/google_wrap.cpp)
+  target_link_libraries(test-ibus-engine-google PRIVATE tgskk-ibus-engine)
+  target_link_options(test-ibus-engine-google PRIVATE -Wl,--wrap=tgskk_skkserv_google_new)
+  add_test(NAME ibus-google-start COMMAND dbus-run-session -- bash
+    "${CMAKE_CURRENT_SOURCE_DIR}/tests/google_start.sh"
+    $<TARGET_FILE:test-ibus-engine-google> "${TGSKK_ROOT}/examples/SKK-JISYO.demo.utf8")
+  set_tests_properties(ibus-google-start PROPERTIES TIMEOUT 30)
 endif()
 if(BUILD_TESTING)
   option(TGSKK_REQUIRE_GUI_TESTS "Fail configuration when GUI tests cannot run" OFF)
