@@ -143,8 +143,7 @@ fn positive_cache_reuses_utf8_result_without_second_request() {
     });
     let worker = Worker::start(tcp_config(&server, Encoding::Utf8)).expect("worker");
 
-    let first = worker
-        .lookup("にほん", Duration::from_secs(1))
+    let first = lookup_retrying_contention(&worker, "にほん", Duration::from_secs(1))
         .expect("first lookup");
     assert_eq!(first, vec![candidate("日本")]);
 
@@ -156,9 +155,8 @@ fn positive_cache_reuses_utf8_result_without_second_request() {
         b"1\xe3\x81\xab\xe3\x81\xbb\xe3\x82\x93 "
     );
 
-    let second = worker
-        .lookup("にほん", Duration::ZERO)
-        .expect("cached lookup");
+    let second =
+        lookup_retrying_contention(&worker, "にほん", Duration::ZERO).expect("cached lookup");
     assert_eq!(second, first);
     assert!(request_rx.try_recv().is_err());
     assert_eq!(worker.try_cached("にほん"), Some(first));
@@ -174,9 +172,8 @@ fn positive_cache_reuses_euc_jp_result_without_second_request() {
     });
     let worker = Worker::start(tcp_config(&server, Encoding::EucJp)).expect("worker");
 
-    let first = worker
-        .lookup("か", Duration::from_secs(1))
-        .expect("first lookup");
+    let first =
+        lookup_retrying_contention(&worker, "か", Duration::from_secs(1)).expect("first lookup");
     assert_eq!(first, vec![candidate("日本")]);
 
     let request = request_rx
@@ -184,7 +181,7 @@ fn positive_cache_reuses_euc_jp_result_without_second_request() {
         .expect("request");
     assert_eq!(request.as_slice(), b"1\xa4\xab ");
 
-    let second = worker.lookup("か", Duration::ZERO).expect("cached lookup");
+    let second = lookup_retrying_contention(&worker, "か", Duration::ZERO).expect("cached lookup");
     assert_eq!(second, first);
     assert!(request_rx.try_recv().is_err());
 }
@@ -199,9 +196,8 @@ fn negative_cache_reuses_miss() {
     });
     let worker = Worker::start(tcp_config(&server, Encoding::Utf8)).expect("worker");
 
-    let first = worker
-        .lookup("か", Duration::from_secs(1))
-        .expect("first lookup");
+    let first =
+        lookup_retrying_contention(&worker, "か", Duration::from_secs(1)).expect("first lookup");
     assert_eq!(first, Vec::<Candidate>::new());
 
     let request = request_rx
@@ -209,7 +205,7 @@ fn negative_cache_reuses_miss() {
         .expect("request");
     assert_eq!(request.as_slice(), b"1\xe3\x81\x8b ");
 
-    let second = worker.lookup("か", Duration::ZERO).expect("cached miss");
+    let second = lookup_retrying_contention(&worker, "か", Duration::ZERO).expect("cached miss");
     assert_eq!(second, Vec::<Candidate>::new());
     assert!(request_rx.try_recv().is_err());
     assert_eq!(worker.try_cached("か"), Some(Vec::new()));
@@ -228,7 +224,11 @@ fn zero_wait_enqueues_without_blocking() {
     let worker = Worker::start(tcp_config(&server, Encoding::Utf8)).expect("worker");
 
     let started = Instant::now();
-    expect_timeout(worker.lookup("にほん", Duration::ZERO));
+    expect_timeout(lookup_retrying_contention(
+        &worker,
+        "にほん",
+        Duration::ZERO,
+    ));
     assert!(started.elapsed() < Duration::from_millis(500));
 
     let _ = request_rx
@@ -236,9 +236,8 @@ fn zero_wait_enqueues_without_blocking() {
         .expect("queued request");
     let _ = release_tx.send(());
 
-    let later = worker
-        .lookup("にほん", Duration::from_secs(1))
-        .expect("late result");
+    let later =
+        lookup_retrying_contention(&worker, "にほん", Duration::from_secs(1)).expect("late result");
     assert_eq!(later, vec![candidate("日本")]);
     assert!(request_rx.try_recv().is_err());
 }
@@ -256,7 +255,11 @@ fn timeout_does_not_cancel_and_cache_fills_later() {
     let worker = Worker::start(tcp_config(&server, Encoding::Utf8)).expect("worker");
 
     let started = Instant::now();
-    expect_timeout(worker.lookup("にほん", Duration::from_millis(120)));
+    expect_timeout(lookup_retrying_contention(
+        &worker,
+        "にほん",
+        Duration::from_millis(120),
+    ));
     assert!(started.elapsed() < Duration::from_secs(1));
 
     let _ = request_rx
@@ -265,9 +268,8 @@ fn timeout_does_not_cancel_and_cache_fills_later() {
     assert_eq!(worker.try_cached("にほん"), None);
     let _ = release_tx.send(());
 
-    let later = worker
-        .lookup("にほん", Duration::from_secs(1))
-        .expect("late result");
+    let later =
+        lookup_retrying_contention(&worker, "にほん", Duration::from_secs(1)).expect("late result");
     assert_eq!(later, vec![candidate("日本")]);
     assert!(request_rx.try_recv().is_err());
 }
@@ -381,7 +383,7 @@ fn failure_is_not_cached_as_miss() {
     });
     let worker = Worker::start(tcp_config(&server, Encoding::Utf8)).expect("worker");
 
-    match worker.lookup("にほん", Duration::from_secs(1)) {
+    match lookup_retrying_contention(&worker, "にほん", Duration::from_secs(1)) {
         Err(LookupError::Unavailable) => {}
         other => panic!("unexpected result: {other:?}"),
     }
@@ -391,8 +393,7 @@ fn failure_is_not_cached_as_miss() {
         .recv_timeout(Duration::from_secs(1))
         .expect("first request");
 
-    let second = worker
-        .lookup("にほん", Duration::from_secs(1))
+    let second = lookup_retrying_contention(&worker, "にほん", Duration::from_secs(1))
         .expect("second lookup");
     assert_eq!(second, vec![candidate("日本")]);
     let _ = log_rx
@@ -415,7 +416,11 @@ fn caller_wait_is_capped_at_one_second() {
     let worker = Worker::start(tcp_config(&server, Encoding::Utf8)).expect("worker");
 
     let started = Instant::now();
-    expect_timeout(worker.lookup("にほん", Duration::from_secs(30)));
+    expect_timeout(lookup_retrying_contention(
+        &worker,
+        "にほん",
+        Duration::from_secs(30),
+    ));
     assert!(started.elapsed() < Duration::from_secs(2));
 
     let _ = request_rx
@@ -508,9 +513,8 @@ fn hostname_host_is_resolved_by_worker() {
     let config = Config::tcp("localhost", server.addr().port(), Encoding::Utf8).expect("config");
     let worker = Worker::start(config).expect("worker");
 
-    let result = worker
-        .lookup("にほん", Duration::from_secs(1))
-        .expect("lookup");
+    let result =
+        lookup_retrying_contention(&worker, "にほん", Duration::from_secs(1)).expect("lookup");
     assert_eq!(result, vec![candidate("日本")]);
     let _ = request_rx
         .recv_timeout(Duration::from_secs(1))
