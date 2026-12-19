@@ -423,12 +423,12 @@ private:
         *next.skkservEncoding != *config_.skkservEncoding ||
         *next.skkservTimeoutMs != *config_.skkservTimeoutMs;
     ffi::SkkservPtr server;
-    if (replaceServer && *next.skkservMode != "Disabled") {
+    // The custom worker stays idle until a lookup, so creating it here only
+    // validates its settings. The Google worker is created further down.
+    if (replaceServer && *next.skkservMode != "Disabled" &&
+        *next.skkservMode != "Google") {
       ffi::Error error;
-      if (*next.skkservMode == "Google") {
-        server.reset(tgskk_skkserv_google_new(
-            TGSKK_GOOGLE_SKKSERV, *next.skkservTimeoutMs, error.out()));
-      } else if (*next.skkservMode == "Custom") {
+      if (*next.skkservMode == "Custom") {
         server.reset(tgskk_skkserv_custom_new(
             next.skkservHost->c_str(), static_cast<uint16_t>(*next.skkservPort),
             next.skkservEncoding->c_str(), *next.skkservTimeoutMs,
@@ -480,6 +480,16 @@ private:
     config_ = next;
     configured_ = true;
     if (replaceServer) {
+      // The Google worker connects to Google as soon as it starts, so it is
+      // created only after the new settings were accepted and saved.
+      if (*config_.skkservMode == "Google") {
+        ffi::Error error;
+        server.reset(tgskk_skkserv_google_new(
+            TGSKK_GOOGLE_SKKSERV, *config_.skkservTimeoutMs, error.out()));
+        if (!server) {
+          FCITX_ERROR() << "tgskk: " << error.text(unknownError);
+        }
+      }
       skkserv_ = std::move(server);
       instance_->inputContextManager().foreach ([this](InputContext *ic) {
         auto *state = ic->propertyFor(&factory_);
