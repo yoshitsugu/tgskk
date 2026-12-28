@@ -33,10 +33,7 @@ impl Default for Candidate {
 
 impl PartialEq for Candidate {
     fn eq(&self, other: &Self) -> bool {
-        if self.midashi.eq(&other.midashi) && self.kouho_text.eq(&other.kouho_text) {
-            return true;
-        }
-        false
+        self.midashi.eq(&other.midashi) && self.kouho_text.eq(&other.kouho_text)
     }
 }
 
