@@ -68,6 +68,13 @@ jobs:
         run: bash scripts/check-dependencies.sh
 
   performance:
+    # A run once reported a 1.3x slowdown between equivalent sources
+    # in every round of one job. The cause is unknown, so separate jobs check
+    # whether a regression reproduces.
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [1, 2, 3, 4, 5]
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -111,11 +118,26 @@ jobs:
             --candidate-worker build/zenz/tgskk-zenz-worker \
             --model build/models/zenz-v3.2-small-Q5_K_M.gguf \
             --baseline-revision "$BASELINE_SHA" --candidate-revision "$CANDIDATE_SHA" \
-            --output build/performance/comparison.json
+            --output build/performance/comparison.json --report-only
       - uses: actions/upload-artifact@v6
         if: always()
         with:
-          name: performance-comparison
+          name: performance-comparison-${{ matrix.runner }}
           path: build/performance/comparison.json
           if-no-files-found: warn
           retention-days: 14
+
+  performance-result:
+    needs: performance
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: performance-comparison-*
+          path: build/performance/reports
+      - name: Require a majority of runners to agree on a regression
+        run: python3 scripts/summarize-performance.py --expected 5 build/performance/reports/*/comparison.json

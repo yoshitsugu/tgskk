@@ -136,6 +136,15 @@ def scoring_metrics(executable, model):
     return result
 
 
+def cpu_model():
+    try:
+        lines = Path('/proc/cpuinfo').read_text(encoding='utf-8', errors='replace').splitlines()
+    except OSError:
+        return 'unknown'
+    names = (line.partition(':')[2].strip() for line in lines if line.startswith('model name'))
+    return next(names, '') or 'unknown'
+
+
 def fixtures(directory):
     dictionary = directory / 'dictionary.utf8'
     entries = [f'よみ{i} /候補{i}/別候補{i}/' for i in range(10000)]
@@ -173,6 +182,8 @@ def main():
     parser.add_argument('--baseline-revision', required=True)
     parser.add_argument('--candidate-revision', required=True)
     parser.add_argument('--output', type=Path, required=True)
+    parser.add_argument('--report-only', action='store_true',
+                        help='exit successfully on regressions; measurement errors still fail')
     args = parser.parse_args()
     samples = {'baseline': [], 'candidate': []}
     with tempfile.TemporaryDirectory(prefix='tgskk-performance-') as temporary:
@@ -198,6 +209,7 @@ def main():
               'candidate_revision': args.candidate_revision,
               'metrics': metrics, 'regressions': regressions,
               'environment': {'cpu_count': os.cpu_count(), 'machine': platform.machine(),
+                              'cpu_model': cpu_model(),
                               'rustc': subprocess.check_output(['rustc', '--version'], text=True).strip(),
                               'g++': subprocess.check_output(['g++', '--version'], text=True).splitlines()[0]}}
     args.output.parent.mkdir(parents=True, exist_ok=True)
@@ -211,7 +223,7 @@ def main():
     if os.environ.get('GITHUB_STEP_SUMMARY'):
         with open(os.environ['GITHUB_STEP_SUMMARY'], 'a', encoding='utf-8') as stream:
             stream.write(text)
-    if regressions:
+    if regressions and not args.report_only:
         raise SystemExit(1)
 
 
