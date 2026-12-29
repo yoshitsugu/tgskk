@@ -10,7 +10,7 @@ name = "tgskk"
 path = "src/main.rs"
 
 [dependencies]
-tgskk-core = { path = "../tgskk-core", version = "0.2.0" }
+tgskk-core = { path = "../tgskk-core", version = "0.2.1" }
 
 [lints]
 workspace = true

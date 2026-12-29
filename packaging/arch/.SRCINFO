@@ -1,6 +1,6 @@
 pkgbase = tgskk-git
 	pkgdesc = SKK input method with local AI ranking and Google fallback
-	pkgver = 0.2.0
+	pkgver = 0.2.1
 	pkgrel = 1
 	url = https://github.com/yoshitsugu/tgskk
 	arch = x86_64
@@ -30,14 +30,14 @@ pkgname = tgskk-common-git
 	depends = glibc
 	depends = python>=3.12
 	depends = skk-jisyo
-	provides = tgskk-common=0.2.0
+	provides = tgskk-common=0.2.1
 	conflicts = tgskk-common
 
 pkgname = tgskk-git
 	pkgdesc = SKK input method for fcitx5 with local context ranking
 	depends = fcitx5>=5.1.7
 	depends = libxkbcommon
-	depends = tgskk-common-git=0.2.0-1
+	depends = tgskk-common-git=0.2.1-1
 	provides = tgskk
 	conflicts = tgskk
 
@@ -46,6 +46,6 @@ pkgname = tgskk-ibus-git
 	depends = ibus>=1.5.26
 	depends = gtk3
 	depends = libxkbcommon
-	depends = tgskk-common-git=0.2.0-1
+	depends = tgskk-common-git=0.2.1-1
 	provides = tgskk-ibus
 	conflicts = tgskk-ibus

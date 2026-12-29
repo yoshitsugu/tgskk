@@ -1,3 +1,11 @@
+tgskk (0.2.1-1) unstable; urgency=medium
+
+  * Preserve conversion context across Shift presses in fcitx5.
+  * Check IBus surrounding-text support before using AI ranking.
+  * Prepare the Google SKK helper early and limit preview lookups.
+
+ -- yoshitsugu <yoshitsugu@users.noreply.github.com>  Tue, 29 Dec 2026 00:11:30 +0000
+
 tgskk (0.2.0-1) unstable; urgency=medium
 
   * Add settings dialogs for fcitx5 and IBus.
